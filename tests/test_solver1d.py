@@ -93,7 +93,7 @@ def test_standing_wave_energy_conserved():
     mean = energies.mean()
     assert mean > 0.0
     drift = (energies.max() - energies.min()) / mean
-    assert drift < 1e-3, f"relative energy drift {drift:.2e} too large"
+    assert drift < 1e-9, f"relative energy drift {drift:.2e} too large"
 
 
 def test_gaussian_travels_at_wave_speed():

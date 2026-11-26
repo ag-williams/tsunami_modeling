@@ -9,10 +9,14 @@ extended to 2-D, DAS measurements, and a browser UI.
 | Path | Purpose |
 |---|---|
 | `src/tsunami/model/solver1d.py` | 1-D CTCS (leapfrog) solver for `η_tt = ∂/∂x(g h ∂η/∂x)` |
+| `src/tsunami/model/solver2d.py` | 2-D CTCS solver (the doc's 2-D update, Neumann walls incl. corners) |
 | `src/tsunami/model/analytics1d.py` | Exact solutions: standing wave, d'Alembert Gaussian, sloping-beach Bessel modes |
+| `src/tsunami/model/analytics2d.py` | Exact 2-D rectangular-basin standing wave |
 | `src/tsunami/model/bathymetry1d.py` | Analytic bathymetry profiles (constant depth, sloping beach) |
-| `tests/test_solver1d.py` | pytest suite: convergence order, wave speed, energy, input validation |
-| `notebooks/01_validation_1d.ipynb` | Validation notebook: three benchmarks vs the analytical solutions |
+| `tests/test_solver1d.py` | pytest: convergence order, wave speed, energy, input validation |
+| `tests/test_solver2d.py` | pytest: 2-D convergence, y-uniform reduction vs 1-D, wavefront, energy, CFL |
+| `notebooks/01_validation_1d.ipynb` | Phase 1 validation: three benchmarks vs the analytical solutions |
+| `notebooks/02_validation_2d.ipynb` | Phase 2 validation: standing-wave GIF + convergence, circular wavefront |
 | `final_project_brainstorming.md` | Project scope document |
 
 The modeling code is deliberately kept free of UI, plotting, and file
@@ -53,21 +57,34 @@ and time):
 * **Startup:** `η¹ = η⁰ + Δt·v⁰ + ½Δt²·L(η⁰)`, with `v⁰ = 0` for the
   impulsive sources used here.
 
-## Validation results (notebook `01_validation_1d.ipynb`)
+## Validation results
+
+### Phase 1 — `notebooks/01_validation_1d.ipynb`
 
 | Benchmark | Metric | Value |
 |---|---|---|
 | Standing wave, closed basin | min measured convergence order | 2.00 |
-| Standing wave, 2 periods | relative energy drift | 1.3e-5 |
+| Standing wave, 2 periods | relative energy drift | ~1e-14 |
 | Travelling Gaussian, periodic | amplitude ratio (numeric/exact) | 1.0001 |
 | Travelling Gaussian, periodic | peak offset | 0.47 cells |
 | Sloping beach `h = αx` (Bessel mode) | max \|error\| after one period | 2.0e-4 m |
 
+### Phase 2 — `notebooks/02_validation_2d.ipynb`
+
+| Benchmark | Metric | Value |
+|---|---|---|
+| 2-D standing wave, modes (1,1)/(2,1) | min measured convergence order | 2.00 |
+| 2-D standing wave, 2 periods | relative energy drift | 9e-16 |
+| Circular wavefront | ring speed / c | 1.001 |
+| Circular wavefront | mirror-symmetry residual | 0 (bit-exact) |
+| y-uniform reduction (in tests only) | max \|η₂D − η₁D\| | < 1e-9 m |
+
+The discrete wave energy is an **exact invariant** of the leapfrog scheme (half-step
+velocities + cross-level flux-gradient potential), so the drift column above is pure
+round-off — a sharp regression signal if anything in the solver changes.
+
 ## Roadmap
 
-* **Phase 2 (next):** 2-D solver `solver2d.py` + `notebooks/02_validation_2d.ipynb`
-  (2-D standing wave in a rectangular basin, y-uniform reduction vs the 1-D
-  solver for variable-depth verification, point-source wavefront-speed check).
-* **Later:** velocity/strain output for DAS spectrograms and f–k spectra,
+* **Later phases:** velocity/strain output for DAS spectrograms and f–k spectra,
   real bathymetry datasets for the three regions, and the Pyodide-based web UI
   (settings panel, map with bathymetry/wave-height toggle, cable drawing tool).

@@ -287,13 +287,21 @@ def run_ctcs(h, dx, dt, eta0, eta_t0=None, bc=NEUMANN, n_steps=1, save_every=1):
 
 
 def discrete_energy(eta, eta_next, eta_prev, h, dx, dt):
-    """Approximate conserved wave energy of a leapfrog state triple.
+    """Exactly conserved wave energy of a leapfrog (CTCS) state triple.
 
-    Uses the centred time derivative ``v = (eta_next - eta_prev)/(2 dt)``
-    and the centred spatial fluxes, with half-volume weights on the
-    boundary nodes (which sit on the Neumann walls).  For the CTCS scheme
-    this quantity is conserved to round-off for reflective boundaries;
-    it is a useful diagnostic for the validation tests.
+    The leapfrog scheme with a self-adjoint spatial operator conserves,
+    at every half time level, the invariant
+
+        E^{i+1/2} = 1/2 || (eta^{i+1} - eta^i)/dt ||^2_V
+                  + 1/2 <eta^{i+1}, A eta^i>_V ,      A = -L,
+
+    where ``<.,.>_V`` is the volume-weighted inner product (boundary
+    nodes are half control volumes, sitting on the Neumann walls) and
+    ``<u, A v>_V`` is the flux-gradient form
+    ``g sum_faces h (du)(dv)/dx``.  This function returns the average of
+    the two invariants adjacent to ``eta``, which is the same constant;
+    for reflective boundaries it is conserved to round-off and is a
+    sharp diagnostic for the validation tests.
 
     Parameters
     ----------
@@ -315,20 +323,28 @@ def discrete_energy(eta, eta_next, eta_prev, h, dx, dt):
 
     Notes
     -----
-    Assumes ``bc="neumann"`` (half-volume boundary nodes).  For periodic
-    domains all volumes are ``dx``.
+    Assumes ``bc="neumann"`` (half-volume boundary nodes).
     """
     eta = np.asarray(eta, dtype=float)
     eta_next = np.asarray(eta_next, dtype=float)
     eta_prev = np.asarray(eta_prev, dtype=float)
     h = np.asarray(h, dtype=float)
 
-    v = (eta_next - eta_prev) / (2.0 * dt)
+    # Half-step velocities (the natural leapfrog velocities).
+    v_back = (eta - eta_prev) / dt
+    v_fwd = (eta_next - eta) / dt
     weights = np.full(eta.shape, dx)
     weights[0] *= 0.5   # boundary nodes are half control volumes
     weights[-1] *= 0.5
-    kinetic = 0.5 * np.sum(weights * v**2)
+    kinetic = 0.25 * np.sum(weights * (v_back**2 + v_fwd**2))
 
+    # Cross-level potential: 1/4 (<eta_next, A eta> + <eta, A eta_prev>),
+    # with <u, A v> = g sum_faces h (du)(dv)/dx (polarised flux form).
     h_face = 0.5 * (h[1:] + h[:-1])
-    potential = 0.5 * GRAVITY * np.sum(h_face * (eta[1:] - eta[:-1]) ** 2) / dx
+    d_mid = eta[1:] - eta[:-1]
+    d_next = eta_next[1:] - eta_next[:-1]
+    d_prev = eta_prev[1:] - eta_prev[:-1]
+    potential = 0.25 * GRAVITY * np.sum(
+        h_face * (d_next * d_mid + d_mid * d_prev)
+    ) / dx
     return float(kinetic + potential)
