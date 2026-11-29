@@ -1,9 +1,12 @@
-"""The Phase 3 scenario: tsunami source, absorbing layer, region run.
+"""Scenario runner: tsunami source, absorbing layer, region run.
 
 This module turns a :class:`~tsunami.model.bathymetry2d.Region` into a
 finished simulation -- model parameters, initial conditions and boundary
 conditions live here, next to the solver they drive, so the simulation
 code stays independently importable and testable (project requirement).
+It is region-agnostic: the Phase 3 modelled region and real bathymetry
+loaded by :mod:`tsunami.model.bathymetry_raster` run through the same
+entry point.
 
 Components
 ----------
@@ -13,11 +16,13 @@ Components
   subsidence ring).
 * :func:`sponge_layer` -- the per-step damping profile of the approximate
   absorbing layer: zero over the interior, smoothly ramped up across the
-  left/bottom/top edges so waves leave the domain instead of bouncing
-  back off those walls.  The right-hand edge is the coastline and must
-  *not* be damped.
-* :func:`run_modeled_region` -- build the source + damping, pick a CFL
-  time step and integrate the CTCS scheme, returning the saved history.
+  chosen open edges (``edges=``) so waves leave the domain instead of
+  bouncing back off those walls.  Coastlines need no sponge: the land
+  mask already reflects there.
+* :func:`run_region` -- build the source + damping, pick a CFL time step
+  and integrate the CTCS scheme, returning the saved history.
+  (:func:`run_modeled_region` is kept as a backwards-compatible alias
+  from Phase 3.)
 
 Everything is plain NumPy with no plotting or I/O (the notebook draws the
 results; Pyodide runs this unchanged in the browser).
@@ -34,9 +39,11 @@ from .solver2d import NEUMANN, cfl_dt2d, run_ctcs2d
 
 __all__ = [
     "DEFAULTS",
+    "SPONGE_EDGES",
     "RunResult",
-    "seismic_source",
+    "run_region",
     "run_modeled_region",
+    "seismic_source",
     "sponge_layer",
 ]
 
@@ -49,7 +56,7 @@ DEFAULTS = {
     "source_x": 60e3,       # source centre, offshore [m]
     "source_y": 100e3,      # source centre, alongshore [m]
     "source_sigma": 15e3,   # source radius (Gaussian sigma) [m]
-    # Absorbing layer on the left/bottom/top edges.
+    # Absorbing layer on the open edges (see SPONGE_EDGES).
     "absorb": True,
     "sponge_width": 40e3,     # width of the damping ramp [m]
     "sponge_strength": 0.15,  # max damping per step, in [0, 1)
@@ -58,6 +65,13 @@ DEFAULTS = {
     "t_end": 2400.0,        # simulated duration [s] (~40 min)
     "n_frames": 75,         # approximate number of saved snapshots
 }
+
+# Which domain edges get the absorbing layer by default: the three sides
+# that face open water in the Phase 3 modelled region (its coast is the
+# right edge).  Regions whose coast is interior (the real datasets) can
+# absorb on all four edges instead -- pass `edges=` to sponge_layer /
+# run_region.
+SPONGE_EDGES = ("left", "bottom", "top")
 
 
 @dataclass(frozen=True, eq=False)
@@ -152,15 +166,15 @@ def seismic_source(region, x0, y0, sigma, amplitude=2.0):
     return np.where(region.wet, eta0, 0.0)
 
 
-def sponge_layer(x, y, width, strength, wet=None):
+def sponge_layer(x, y, width, strength, wet=None, edges=SPONGE_EDGES):
     """Per-step damping profile chi(x, y) of the absorbing layer.
 
     The damping is zero in the interior, then ramps up smoothly
     (smoothstep, so both chi and dchi/ds vanish at the inner edge -- a
     gradual ramp reflects far less than an abrupt one) across a strip of
-    ``width`` at the **left, bottom and top** edges.  The right-hand edge
-    is deliberately untouched: in the modelled region it is the
-    coastline, and that boundary must reflect, not absorb.
+    ``width`` at the requested domain edges.  Choose the edges that face
+    open water; edges that meet a coastline need no sponge because the
+    land mask already reflects there.
 
     Parameters
     ----------
@@ -176,6 +190,10 @@ def sponge_layer(x, y, width, strength, wet=None):
     wet : array_like of bool, shape (ny, nx), optional
         Water mask; chi is forced to zero on land so land nodes are
         untouched.
+    edges : sequence of str, optional
+        Which edges absorb: any of ``"left"``, ``"right"``,
+        ``"bottom"``, ``"top"`` (the default: the three open sides of
+        the Phase 3 modelled region, whose coast is the right edge).
 
     Returns
     -------
@@ -185,8 +203,9 @@ def sponge_layer(x, y, width, strength, wet=None):
     Raises
     ------
     ValueError
-        For non-positive ``width``, a strength outside ``[0, 1)``, or a
-        mask whose shape does not match the grid.
+        For non-positive ``width``, a strength outside ``[0, 1)``, an
+        empty/unknown ``edges`` entry, or a mask whose shape does not
+        match the grid.
     """
     if width <= 0:
         raise ValueError("sponge width must be positive")
@@ -196,6 +215,9 @@ def sponge_layer(x, y, width, strength, wet=None):
     y = np.asarray(y, dtype=float)
     if x.ndim != 1 or y.ndim != 1 or x.size < 2 or y.size < 2:
         raise ValueError("x and y must be 1-D arrays with at least 2 nodes")
+    edges = tuple(edges)
+    if not edges:
+        raise ValueError("edges must name at least one domain edge")
 
     X, Y = np.meshgrid(x, y, indexing="xy")
 
@@ -209,13 +231,22 @@ def sponge_layer(x, y, width, strength, wet=None):
         s = 1.0 - np.clip(distance / float(width), 0.0, 1.0)
         return s * s * (3.0 - 2.0 * s)
 
-    chi = float(strength) * np.maximum.reduce(
-        [
-            ramp(X - x[0]),          # left edge (offshore side)
-            ramp(Y - y[0]),          # bottom edge
-            ramp(y[-1] - Y),         # top edge
-        ]
-    )
+    ramps = []
+    for edge in edges:
+        if edge == "left":
+            ramps.append(ramp(X - x[0]))
+        elif edge == "right":
+            ramps.append(ramp(x[-1] - X))
+        elif edge == "bottom":
+            ramps.append(ramp(Y - y[0]))
+        elif edge == "top":
+            ramps.append(ramp(y[-1] - Y))
+        else:
+            raise ValueError(
+                f"unknown sponge edge {edge!r}; expected 'left', 'right', "
+                "'bottom' or 'top'"
+            )
+    chi = float(strength) * np.maximum.reduce(ramps)
     if wet is not None:
         wet = np.asarray(wet, dtype=bool)
         if wet.shape != chi.shape:
@@ -224,7 +255,7 @@ def sponge_layer(x, y, width, strength, wet=None):
     return chi
 
 
-def run_modeled_region(
+def run_region(
     region,
     *,
     amplitude=DEFAULTS["amplitude"],
@@ -234,17 +265,21 @@ def run_modeled_region(
     absorb=DEFAULTS["absorb"],
     sponge_width=DEFAULTS["sponge_width"],
     sponge_strength=DEFAULTS["sponge_strength"],
+    edges=SPONGE_EDGES,
     cfl=DEFAULTS["cfl"],
     t_end=DEFAULTS["t_end"],
     save_every=None,
 ):
-    """Run the tsunami over a modelled region and return the history.
+    """Run the tsunami over a region and return the history.
 
-    The initial condition is :func:`seismic_source`, the boundaries are
-    the reflecting coastline (land, via the ``wet`` mask) plus the
-    approximate absorbing layer of :func:`sponge_layer` on the other
-    three sides (unless ``absorb=False``, which gives a fully reflective
-    box), and the time step is the 2-D CFL step at safety factor ``cfl``.
+    Works for any :class:`~tsunami.model.bathymetry2d.Region` -- the
+    Phase 3 modelled region or one loaded from real bathymetry with
+    :func:`~tsunami.model.bathymetry_raster.region_from_raster`.  The
+    initial condition is :func:`seismic_source`, the boundaries are the
+    reflecting land mask plus the approximate absorbing layer of
+    :func:`sponge_layer` on the requested open edges (unless
+    ``absorb=False``, which gives a fully reflective box), and the time
+    step is the 2-D CFL step at safety factor ``cfl``.
 
     Parameters
     ----------
@@ -253,11 +288,15 @@ def run_modeled_region(
     amplitude, source_x, source_y, source_sigma : float, optional
         Source parameters (see :func:`seismic_source`).
     absorb : bool, optional
-        Apply the absorbing layer on the left/bottom/top edges.  With
-        ``absorb=False`` all four boundaries reflect and the discrete
-        energy is exactly conserved (useful for comparisons).
+        Apply the absorbing layer on the ``edges``.  With ``absorb=False``
+        all boundaries reflect and the discrete energy is exactly
+        conserved (useful for comparisons).
     sponge_width, sponge_strength : float, optional
         Absorbing-layer geometry (see :func:`sponge_layer`).
+    edges : sequence of str, optional
+        Which domain edges absorb (default: the three open sides of the
+        modelled region).  Real regions with an interior coastline can
+        absorb on all four edges.
     cfl : float, optional
         CFL safety factor in (0, 1].
     t_end : float, optional
@@ -276,7 +315,8 @@ def run_modeled_region(
     Raises
     ------
     ValueError
-        For a non-positive ``t_end``/``cfl``, or a source off the water.
+        For a non-positive ``t_end``/``cfl``, a source off the water, or
+        an unknown sponge edge.
     """
     if t_end <= 0:
         raise ValueError("t_end must be positive")
@@ -289,7 +329,7 @@ def run_modeled_region(
     chi = (
         sponge_layer(
             region.x, region.y, sponge_width, sponge_strength,
-            wet=region.wet,
+            wet=region.wet, edges=edges,
         )
         if absorb
         else None
@@ -324,3 +364,8 @@ def run_modeled_region(
         region=region,
         damping=chi,
     )
+
+
+# Backwards-compatible alias: Phase 3 named this entry point after the
+# modelled region it was written for; `run_region` is the general name.
+run_modeled_region = run_region

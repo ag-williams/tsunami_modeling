@@ -17,20 +17,26 @@ browser UI.
 | `src/tsunami/model/analytics2d.py` | Exact 2-D rectangular-basin standing wave |
 | `src/tsunami/model/bathymetry1d.py` | Analytic bathymetry profiles (constant depth, sloping beach) |
 | `src/tsunami/model/bathymetry2d.py` | The modelled region: smooth shelf depth, land mask, coastline |
-| `src/tsunami/model/scenario.py` | Phase 3 scenario: seismic source, absorbing layer, region run driver |
+| `src/tsunami/model/bathymetry_raster.py` | Real bathymetry: GeoTIFF -> `Region` (land mask, windowing, smoothing) |
+| `src/tsunami/model/scenario.py` | Scenario: seismic source, absorbing layer, region run driver |
 | `tests/test_solver1d.py` | pytest: convergence order, wave speed, energy, input validation |
 | `tests/test_solver2d.py` | pytest: 2-D convergence, y-uniform reduction vs 1-D, wavefront, energy, CFL |
 | `tests/test_bathymetry2d.py` | pytest: region geometry, coastline shape, shoaling, smoothness, validation |
 | `tests/test_scenario.py` | pytest: coastline masking vs symmetric reference, energy, sponge, source |
+| `tests/test_bathymetry_raster.py` | pytest: raster loading, land mask, window/stride/smoothing, real files |
 | `notebooks/01_validation_1d.ipynb` | Phase 1 validation: three benchmarks vs the analytical solutions |
 | `notebooks/02_validation_2d.ipynb` | Phase 2 validation: standing-wave GIF + convergence, circular wavefront |
 | `notebooks/03_modeled_region_2d.ipynb` | Phase 3 demo: region map, wave animation, shoaling/reflection/absorption checks |
+| `notebooks/04_california_coast.ipynb` | Phase 4 demo: tsunami GIF over real California bathymetry |
+| `bathymetry_data/*.tiff` | Real elevation grids (California, Alaska, Cascadia), 1 arc-min GeoTIFF |
 | `final_project_brainstorming.md` | Project scope document |
 
-The modeling code is deliberately kept free of UI, plotting, and file
-I/O so that it stays legible and verifiable, and so it can later run
-unchanged in the browser via Pyodide. UI code will live separately in
-later phases.
+The wave model (solvers, scenario) is deliberately kept free of UI,
+plotting, and file I/O so that it stays legible and verifiable, and so it
+can run unchanged in the browser via Pyodide.  The bathymetry loader
+(`bathymetry_raster.py`, rasterio) is the one data-ingestion exception:
+it is dev-side tooling that turns the repository's GeoTIFFs into arrays,
+which is how real data will reach the browser later (pre-exported).
 
 ## Getting started
 
@@ -138,11 +144,46 @@ the packet shoals it *compresses* (its trailing half sits in deeper, faster wate
 and catches up), so its peak outruns the source-centre travel time — the interval
 speeds above already cancel most of it.
 
+## Phase 4 — real bathymetry (`notebooks/04_california_coast.ipynb`)
+
+The model now runs on **real bed elevation** from
+`bathymetry_data/california_coast.tiff` (1 arc-minute GeoTIFF, EPSG:4326,
+−5495 … +4035 m), loaded by the generic `bathymetry_raster.py` (rasterio).
+That loader works unchanged on the other two files (`alaskan_gulf.tiff`,
+`cascadia_basin.tiff`) and returns the **same `Region`** the solver already
+takes — real and modelled regions are interchangeable.
+
+* **Land mask** — `land_mask(elevation, h_min)`: land is everything not water
+  deeper than the 100 m shallow cutoff (`elevation < −h_min`), including
+  nodata. Same rule as the modelled region, so the coastline is the same
+  reflecting boundary (closed water/land faces, `∂η/∂n = 0`).
+* **Grid** — the full 1840 × 1330 km file at `stride=2` (600 × 360 nodes,
+  `dx ≈ 3.1 km`, `dy ≈ 3.7 km`; block-averaged downsampling), mild Gaussian
+  smoothing (1 cell) to tame grid-scale roughness, projected to metres with a
+  local equirectangular map (`dx ≠ dy`, which the solver supports).
+* **Run** — zero-mean wavelet source (2 m peak, σ = 30 km) at 128° W, 35.2° N
+  in 4839 m of water; absorbing layers on **all four** edges (the coast is
+  interior here); 4 h simulated, dt ≈ 9 s, ~1550 steps in ~5 s.
+* The notebook itself is deliberately minimal — the GIF is the deliverable.
+
+**What the GIF shows** (colour scale ±0.5 m): the ring leaves the source,
+**refracts** toward the coast as it shoals (wave speed drops from ~230 m/s in
+the abyssal plain to ~30 m/s at the cutoff), amplifies along the shelf, then
+reflects and runs along the shore as **edge waves**, with energy draining out
+through the absorbing boundaries.  Wave heights reach ~1.0 m against the coast
+from the 2 m source.
+
+The scenario API was generalised for this: `run_modeled_region` is now
+`run_region` (Phase 3's name kept as an alias) and `sponge_layer`/`run_region`
+take `edges=` so regions with an interior coastline can absorb on all four
+sides.
+
 ## Roadmap
 
 * **Next:** the Pyodide-based web UI (settings panel, map with
   bathymetry/wave-height toggle, cable drawing tool, playback controls), keeping
   the modelling code unchanged in the browser.
-* **Later:** velocity/strain output for DAS spectrograms and f–k spectra, and real
-  bathymetry datasets for the three regions (US West Coast, Alaska, Caribbean)
-  through the same `Region` + `wet` interface.
+* **Later:** velocity/strain output for DAS spectrograms and f–k spectra; the
+  three `bathymetry_data/` regions are already loadable (Alaska, Cascadia
+  alongside California) and more datasets can be added through the same
+  `Region` + `wet` interface.
