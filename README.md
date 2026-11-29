@@ -1,22 +1,30 @@
 # tsunami_modeling
 
-Educational tsunami wave simulator — **Phase 1**: a verified 1-D linear
-long-wave (shallow-water) model, built to be read, checked, and later
-extended to 2-D, DAS measurements, and a browser UI.
+Educational tsunami wave simulator — **Phase 3**: a verified linear
+long-wave (shallow-water) model (1-D and 2-D, CTCS/leapfrog) now applied to a
+**modelled 200 × 200 km coastal region**: smooth variable bathymetry, a simple
+reflecting coastline on the right, and absorbing open edges — built to be read,
+checked, and later extended to real bathymetry, DAS measurements, and a
+browser UI.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
 | `src/tsunami/model/solver1d.py` | 1-D CTCS (leapfrog) solver for `η_tt = ∂/∂x(g h ∂η/∂x)` |
-| `src/tsunami/model/solver2d.py` | 2-D CTCS solver (the doc's 2-D update, Neumann walls incl. corners) |
+| `src/tsunami/model/solver2d.py` | 2-D CTCS solver (the doc's 2-D update, Neumann walls incl. corners) + optional `wet` land mask and `damping` sponge |
 | `src/tsunami/model/analytics1d.py` | Exact solutions: standing wave, d'Alembert Gaussian, sloping-beach Bessel modes |
 | `src/tsunami/model/analytics2d.py` | Exact 2-D rectangular-basin standing wave |
 | `src/tsunami/model/bathymetry1d.py` | Analytic bathymetry profiles (constant depth, sloping beach) |
+| `src/tsunami/model/bathymetry2d.py` | The modelled region: smooth shelf depth, land mask, coastline |
+| `src/tsunami/model/scenario.py` | Phase 3 scenario: seismic source, absorbing layer, region run driver |
 | `tests/test_solver1d.py` | pytest: convergence order, wave speed, energy, input validation |
 | `tests/test_solver2d.py` | pytest: 2-D convergence, y-uniform reduction vs 1-D, wavefront, energy, CFL |
+| `tests/test_bathymetry2d.py` | pytest: region geometry, coastline shape, shoaling, smoothness, validation |
+| `tests/test_scenario.py` | pytest: coastline masking vs symmetric reference, energy, sponge, source |
 | `notebooks/01_validation_1d.ipynb` | Phase 1 validation: three benchmarks vs the analytical solutions |
 | `notebooks/02_validation_2d.ipynb` | Phase 2 validation: standing-wave GIF + convergence, circular wavefront |
+| `notebooks/03_modeled_region_2d.ipynb` | Phase 3 demo: region map, wave animation, shoaling/reflection/absorption checks |
 | `final_project_brainstorming.md` | Project scope document |
 
 The modeling code is deliberately kept free of UI, plotting, and file
@@ -32,7 +40,7 @@ pixi run test         # run the pytest suite
 pixi run notebook     # open JupyterLab in notebooks/
 ```
 
-## The model (Phase 1)
+## The model
 
 Under the document's assumptions (long wave, small amplitude, inviscid,
 rigid static seabed, flat domain) the linear shallow-water equations
@@ -83,8 +91,58 @@ The discrete wave energy is an **exact invariant** of the leapfrog scheme (half-
 velocities + cross-level flux-gradient potential), so the drift column above is pure
 round-off — a sharp regression signal if anything in the solver changes.
 
+## Phase 3 — the modelled region (`notebooks/03_modeled_region_2d.ipynb`)
+
+First application of the solver: a synthetic ("modelled") **200 × 200 km** region,
+401 × 401 nodes at `dx = dy = 500 m`, built by `bathymetry2d.py`:
+
+* **Bathymetry** — a smooth shelf shoaling from ~4000 m offshore to the linear
+  model's **100 m shallow cutoff** at the coast, plus gentle long-wavelength
+  undulations (±450 m, tapered to zero at the shore) so the wave speed varies and
+  the wavefronts refract: `c = √(gh)` spans **31 → 206 m/s**.
+* **Coastline** — a single sinusoidal swell, `x_shore(y) = 150 ± 8 km`, with land
+  on the right. Land is excluded by a `wet` mask and every water/land face carries
+  zero flux: that *is* `∂η/∂n = 0`, so the wave **reflects off the shore** and land
+  stays exactly at η = 0. This is the same mask real bathymetry data will use.
+* **Open edges** — a 40 km absorbing layer (Rayleigh-type damping ramped from 0 in
+  the interior to 0.15/step at the edge) on the left/bottom/top, so outgoing waves
+  leave instead of bouncing back.
+* **Source** — impulsive (zero velocity), a **zero-mean** Gaussian wavelet
+  (uplift + subsidence ring, peak 2 m), like an earthquake deformation. The zero
+  mean matters: the domain average of η is conserved by the operator and the
+  sponge damps η_t, so a non-zero-mean source would leave a permanent uniform
+  sea-level offset behind.
+
+The solver gained two **optional, default-off** extensions — `wet` (closed
+water/land faces) and `damping` (the sponge) — so the Phase 1/2 code path stays
+bit-identical (asserted in `tests/test_scenario.py`).
+
+### Results
+
+| check | metric | value |
+|---|---|---|
+| shoaling, deep ocean (85–115 km, h̄ = 2206 m) | packet speed vs `∫dx/c` | **153.0 vs 146.3 m/s (+4.6%)** |
+| shoaling, shelf (115–145 km, h̄ = 1059 m) | packet speed vs `∫dx/c` | **98.3 vs 95.6 m/s (+2.8%)** |
+| reflection off the coast | returned peak vs predicted | **957 s vs 924 s (+3.6%)** |
+| energy, absorbing edges | `E_end/E_0` | **0.0410** (waves leave the box) |
+| energy, reflecting edges (exact invariant) | relative drift | **3.9e-16** |
+| absorbing layer vs solid wall | first return at the 50 km probe | **18%** of a wall's reflection |
+
+Supporting verification (in the test suite): a masked half-domain reproduces the
+verified full-domain solver with mirror-symmetric initial data to **3.5e-15**
+(the method-of-images check of the coastline mask), and the masked, undamped
+region conserves the exact leapfrog energy to **1.0e-15**.
+
+The small positive bias in the travel times is physical, not a solver error: as
+the packet shoals it *compresses* (its trailing half sits in deeper, faster water
+and catches up), so its peak outruns the source-centre travel time — the interval
+speeds above already cancel most of it.
+
 ## Roadmap
 
-* **Later phases:** velocity/strain output for DAS spectrograms and f–k spectra,
-  real bathymetry datasets for the three regions, and the Pyodide-based web UI
-  (settings panel, map with bathymetry/wave-height toggle, cable drawing tool).
+* **Next:** the Pyodide-based web UI (settings panel, map with
+  bathymetry/wave-height toggle, cable drawing tool, playback controls), keeping
+  the modelling code unchanged in the browser.
+* **Later:** velocity/strain output for DAS spectrograms and f–k spectra, and real
+  bathymetry datasets for the three regions (US West Coast, Alaska, Caribbean)
+  through the same `Region` + `wet` interface.

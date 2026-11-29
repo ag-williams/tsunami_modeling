@@ -39,6 +39,25 @@ Startup, boundaries and stability follow the 1-D module:
   cells (``dx = dy``) this is the document's ``dx / (c_max sqrt(2))``.
   ``cfl_dt2d`` returns a safety-factored step (default 0.9).
 
+Two optional, physical extensions (Phase 3, the modelled region) are
+available through keyword arguments that default to *off*, so the plain
+scheme above stays bit-identical:
+
+* ``wet`` -- a water mask.  Faces with a land node on either side carry
+  zero flux, which is the no-flow coastline condition d eta/dn = 0: the
+  wave reflects off land, and land nodes (all of whose faces are closed)
+  stay exactly at their initial elevation.  The scheme is otherwise
+  unchanged: the coastline simply becomes a closed interior face of the
+  finite-volume stencil.
+* ``damping`` -- an approximate absorbing layer ("sponge"): a
+  Rayleigh-type damping term ``-2 gamma dt (eta^n - eta^{n-1})`` added to
+  the CTCS update in a strip near the open edges, ramped smoothly from
+  zero in the interior.  The term damps the local wave velocity (an
+  exponential filter in time), it is stable for a per-step strength in
+  ``[0, 1)``, and it is identically zero wherever ``damping`` is zero --
+  in particular over the whole interior.  With damping on the discrete
+  energy decays; with it off (the default) it is still exactly conserved.
+
 Like the 1-D module, this file contains no I/O or plotting.
 """
 
@@ -95,7 +114,7 @@ def cfl_dt2d(h, dx, dy, cfl=0.9):
     return cfl / (c_max * np.sqrt(1.0 / dx**2 + 1.0 / dy**2))
 
 
-def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN):
+def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN, wet=None):
     """Discrete operator ``L(eta) = div( g h grad eta )`` [m/s^2].
 
     The right-hand side of the 2-D wave equation: the term multiplied by
@@ -113,6 +132,16 @@ def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN):
     bc : str, optional
         ``"neumann"`` (zero flux through all four boundary faces; the
         edge/corner nodes lie on the walls) or ``"periodic"``.
+    wet : array_like of bool, shape (ny, nx), optional
+        Water mask: where both nodes of a face are wet the face carries
+        its usual flux, and where either node is land the face flux is
+        set to zero.  That closed face *is* the coastline condition
+        d eta/dn = 0 (no flow), so the wave reflects off land -- the
+        modelled shoreline of :mod:`tsunami.model.bathymetry2d`.  A land
+        node has all of its faces closed, hence ``L = 0`` exactly and,
+        when the initial elevation is zero on land, land stays exactly
+        zero for all time.  ``None`` (default) means "all wet" and is
+        bit-identical to no mask.  Masks are meant for ``bc="neumann"``.
 
     Returns
     -------
@@ -123,7 +152,8 @@ def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN):
     ------
     ValueError
         For non-2-D inputs, shape mismatch, too-small grids, non-positive
-        spacings, or an unknown boundary condition.
+        spacings, an unknown boundary condition, or a mask that is
+        mis-shaped / marks no water at all.
     """
     eta = np.asarray(eta, dtype=float)
     h = np.asarray(h, dtype=float)
@@ -135,16 +165,27 @@ def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN):
         raise ValueError("at least two nodes are required along each axis")
     if dx <= 0 or dy <= 0:
         raise ValueError("dx and dy must be positive")
+    if wet is not None:
+        wet = np.asarray(wet, dtype=bool)
+        if wet.shape != eta.shape:
+            raise ValueError("wet must have the same shape as eta")
+        if not wet.any():
+            raise ValueError("wet must mark at least one node as water")
 
     if bc == PERIODIC:
         # Face fluxes with wrap-around in both directions.  The last x
         # face connects column nx-1 back to column 0, likewise for y.
         h_x = 0.5 * (h + np.roll(h, -1, axis=1))
         fx = GRAVITY * h_x * (np.roll(eta, -1, axis=1) - eta) / dx
+        if wet is not None:
+            # A face is open only if both of its nodes are water.
+            fx = np.where(wet & np.roll(wet, -1, axis=1), fx, 0.0)
         divx = (fx - np.roll(fx, 1, axis=1)) / dx
 
         h_y = 0.5 * (h + np.roll(h, -1, axis=0))
         fy = GRAVITY * h_y * (np.roll(eta, -1, axis=0) - eta) / dy
+        if wet is not None:
+            fy = np.where(wet & np.roll(wet, -1, axis=0), fy, 0.0)
         divy = (fy - np.roll(fy, 1, axis=0)) / dy
         return divx + divy
 
@@ -152,17 +193,24 @@ def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN):
         # ---- x-direction (axis 1): faces between neighbouring columns --
         h_x = 0.5 * (h[:, 1:] + h[:, :-1])
         fx = GRAVITY * h_x * (eta[:, 1:] - eta[:, :-1]) / dx
+        if wet is not None:
+            # Close every water/land face: the reflecting coastline.
+            fx = np.where(wet[:, 1:] & wet[:, :-1], fx, 0.0)
         divx = np.empty_like(eta)
         divx[:, 1:-1] = (fx[:, 1:] - fx[:, :-1]) / dx   # interior columns
         # Boundary columns sit on the walls: half control volumes, so the
         # face flux is divided by dx/2 and the outer flux is zero
         # (d eta/dn = 0, the no-flow condition from the document).
+        # A land boundary column has zero flux through every face, so
+        # this evaluates to zero (land is inert) -- as intended.
         divx[:, 0] = 2.0 * fx[:, 0] / dx
         divx[:, -1] = -2.0 * fx[:, -1] / dx
 
         # ---- y-direction (axis 0): faces between neighbouring rows ----
         h_y = 0.5 * (h[1:, :] + h[:-1, :])
         fy = GRAVITY * h_y * (eta[1:, :] - eta[:-1, :]) / dy
+        if wet is not None:
+            fy = np.where(wet[1:, :] & wet[:-1, :], fy, 0.0)
         divy = np.empty_like(eta)
         divy[1:-1, :] = (fy[1:, :] - fy[:-1, :]) / dy   # interior rows
         divy[0, :] = 2.0 * fy[0, :] / dy
@@ -170,7 +218,11 @@ def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN):
 
         # Corner nodes get the half-volume rule in BOTH directions, which
         # is the correct quarter-volume treatment (each axis contributes
-        # its own factor of 2 for the mirrored ghost nodes).
+        # its own factor of 2 for the mirrored ghost nodes).  Note that an
+        # *interior* coastline (a wet node next to land) keeps its full
+        # control volume and simply loses one face: the shoreline then
+        # lies between two nodes, which is the finite-volume statement of
+        # d eta/dn = 0 there.
         return divx + divy
 
     raise ValueError(
@@ -179,7 +231,7 @@ def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN):
 
 
 def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
-               n_steps=1, save_every=1):
+               n_steps=1, save_every=1, wet=None, damping=None):
     """Integrate the 2-D linear long-wave equation with the CTCS scheme.
 
     Parameters
@@ -204,6 +256,21 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
     save_every : int, optional
         Store the state every this many steps.  The initial state and
         the final state are always stored.
+    wet : array_like of bool, shape (ny, nx), optional
+        Water mask passed to :func:`flux_divergence2d`: land nodes are
+        excluded and the faces between water and land are closed
+        (d eta/dn = 0), so the wave reflects off the coastline.  Start
+        with elevation zero on land and land stays exactly zero.
+        ``None`` (default) models a fully wet domain.
+    damping : array_like, shape (ny, nx), optional
+        Per-step damping strength chi (dimensionless, in ``[0, 1)``)
+        applied as ``eta^{n+1} = ... - chi (eta^n - eta^{n-1})`` -- an
+        approximate absorbing layer for the open edges (the project
+        document's "approximate absorbing edges").  Build it with a
+        profile that is zero over the interior so the modelled physics
+        is untouched there; it must also be zero on land (it is, for
+        :func:`tsunami.model.scenario.sponge_layer`).  ``None``
+        (default) is the undamped, exactly energy-conserving scheme.
 
     Returns
     -------
@@ -216,8 +283,9 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
     ------
     ValueError
         For inconsistent shapes, non-2-D inputs, unknown boundary
-        condition, non-positive time step/step count, or a time step
-        above the 2-D CFL limit.
+        condition, non-positive time step/step count, a time step above
+        the 2-D CFL limit, a mis-shaped mask, or a damping field that is
+        mis-shaped or outside ``[0, 1)``.
     """
     h = np.asarray(h, dtype=float)
     eta0 = np.asarray(eta0, dtype=float)
@@ -241,6 +309,24 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
         raise ValueError("save_every must be at least 1")
     n_steps = int(n_steps)
     save_every = int(save_every)
+
+    # The water mask is validated up-front (flux_divergence2d checks it
+    # again, but failing before allocating history is friendlier).
+    if wet is not None:
+        wet = np.asarray(wet, dtype=bool)
+        if wet.shape != eta0.shape:
+            raise ValueError("wet must have the same shape as eta0")
+        if not wet.any():
+            raise ValueError("wet must mark at least one node as water")
+    if damping is not None:
+        damping = np.asarray(damping, dtype=float)
+        if damping.shape != eta0.shape:
+            raise ValueError("damping must have the same shape as eta0")
+        if np.any(damping < 0.0) or np.any(damping >= 1.0):
+            raise ValueError(
+                "damping must lie in [0, 1): it removes a fraction chi of "
+                "the last level increment, so chi >= 1 is unstable"
+            )
 
     # Refuse an unstable step instead of letting it blow up silently.
     c_max = np.sqrt(GRAVITY * h.max())
@@ -267,11 +353,14 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
     eta_hist[0] = eta0
 
     # First step from the second-order Taylor expansion (supplies eta^1
-    # consistently with eta_t0 for the two-level leapfrog scheme).
+    # consistently with eta_t0 for the two-level leapfrog scheme).  The
+    # damping term needs a previous level and v0 is zero for the
+    # impulsive sources used here, so it is omitted from this start-up
+    # step (documented on `damping`).
     eta_prev = eta0
     eta_curr = (
         eta0 + dt * v0
-        + 0.5 * dt**2 * flux_divergence2d(eta0, h, dx, dy, bc)
+        + 0.5 * dt**2 * flux_divergence2d(eta0, h, dx, dy, bc, wet=wet)
     )
 
     slot = 1
@@ -280,10 +369,14 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
         slot += 1
 
     for n in range(2, n_steps + 1):
-        # Leapfrog: eta^{n+1} = 2 eta^n - eta^{n-1} + dt^2 L(eta^n).
+        # Leapfrog: eta^{n+1} = 2 eta^n - eta^{n-1} + dt^2 L(eta^n),
+        # plus the optional sponge: -chi (eta^n - eta^{n-1}), i.e. a
+        # Rayleigh damping of the local wave velocity.
         eta_next = 2.0 * eta_curr - eta_prev + dt**2 * flux_divergence2d(
-            eta_curr, h, dx, dy, bc
+            eta_curr, h, dx, dy, bc, wet=wet
         )
+        if damping is not None:
+            eta_next -= damping * (eta_curr - eta_prev)
         eta_prev, eta_curr = eta_curr, eta_next
         if slot < len(save_steps) and save_steps[slot] == n:
             eta_hist[slot] = eta_curr
@@ -292,7 +385,7 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
     return times, eta_hist
 
 
-def discrete_energy2d(eta, eta_next, eta_prev, h, dx, dy, dt):
+def discrete_energy2d(eta, eta_next, eta_prev, h, dx, dy, dt, wet=None):
     """Exactly conserved wave energy of a 2-D leapfrog (CTCS) state triple.
 
     The 2-D leapfrog scheme conserves, at every half time level, the
@@ -323,6 +416,13 @@ def discrete_energy2d(eta, eta_next, eta_prev, h, dx, dy, dt):
         Grid spacings [m].
     dt : float
         Time step [s].
+    wet : array_like of bool, shape (ny, nx), optional
+        Water mask.  Land nodes are dropped from the kinetic norm (their
+        elevation is zero there) and every water/land face is dropped
+        from the potential -- exactly matching the closed faces of
+        :func:`flux_divergence2d`, so a masked domain with reflective
+        walls conserves this energy to round-off as well.  ``None``
+        (default) treats the whole array as water.
 
     Returns
     -------
@@ -331,12 +431,17 @@ def discrete_energy2d(eta, eta_next, eta_prev, h, dx, dy, dt):
 
     Notes
     -----
-    Assumes ``bc="neumann"`` (half/quarter-volume boundary nodes).
+    Assumes ``bc="neumann"`` (half/quarter-volume boundary nodes), and
+    that the run conserves energy (no ``damping``).
     """
     eta = np.asarray(eta, dtype=float)
     eta_next = np.asarray(eta_next, dtype=float)
     eta_prev = np.asarray(eta_prev, dtype=float)
     h = np.asarray(h, dtype=float)
+    if wet is not None:
+        wet = np.asarray(wet, dtype=bool)
+        if wet.shape != eta.shape:
+            raise ValueError("wet must have the same shape as eta")
 
     # Half-step velocities (the natural leapfrog velocities).
     v_back = (eta - eta_prev) / dt
@@ -346,13 +451,16 @@ def discrete_energy2d(eta, eta_next, eta_prev, h, dx, dy, dt):
     weights[-1, :] *= 0.5
     weights[:, 0] *= 0.5    # ... and corners become quarter volumes
     weights[:, -1] *= 0.5
+    if wet is not None:
+        # Land holds no water, so it carries no energy.
+        weights = np.where(wet, weights, 0.0)
     kinetic = 0.25 * np.sum(weights * (v_back**2 + v_fwd**2))
 
     # Cross-level potential: 1/4 (<eta_next, A eta> + <eta, A eta_prev>).
     # A face's weight is the volume of the cell it borders along the
     # *other* axis: x-faces carry the row weight (dy, or dy/2 on the
     # top/bottom rows), y-faces the column weight (dx, or dx/2 at the
-    # side columns).
+    # side columns).  Water/land faces carry no flux, so they drop out.
     row_w = np.full(eta.shape[0], dy)
     row_w[0] *= 0.5
     row_w[-1] *= 0.5
@@ -362,6 +470,9 @@ def discrete_energy2d(eta, eta_next, eta_prev, h, dx, dy, dt):
 
     h_x = 0.5 * (h[:, 1:] + h[:, :-1])
     h_y = 0.5 * (h[1:, :] + h[:-1, :])
+    if wet is not None:
+        h_x = np.where(wet[:, 1:] & wet[:, :-1], h_x, 0.0)
+        h_y = np.where(wet[1:, :] & wet[:-1, :], h_y, 0.0)
     d_mid_x = eta[:, 1:] - eta[:, :-1]
     d_mid_y = eta[1:, :] - eta[:-1, :]
     d_next_x = eta_next[:, 1:] - eta_next[:, :-1]
