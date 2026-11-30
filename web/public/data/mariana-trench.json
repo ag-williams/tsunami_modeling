@@ -1,0 +1,38 @@
+{
+  "slug": "mariana-trench",
+  "name": "Mariana Trench",
+  "description": "5\u201344\u00b0N, 113.5\u2013158.5\u00b0E",
+  "source_file": "mariana_trench.tiff",
+  "nx": 386,
+  "ny": 334,
+  "h_min": 100.0,
+  "lon": [
+    113.55829015544042,
+    158.44170984455957
+  ],
+  "lat": [
+    5.058383233532936,
+    43.941616766467064
+  ],
+  "elevation": {
+    "file": "mariana-trench.bin",
+    "dtype": "float32",
+    "byte_order": "little",
+    "order": "C",
+    "shape": [
+      334,
+      386
+    ],
+    "units": "m",
+    "note": "bed elevation, positive up; row 0 is the south row"
+  },
+  "export": {
+    "stride": 7,
+    "smooth_sigma": 1.0,
+    "tool": "tools/export_regions.py"
+  },
+  "z_min": -9173.630859375,
+  "z_max": 2175.907470703125,
+  "dx_m": 11795.954545084118,
+  "dy_m": 12983.838739933168
+}

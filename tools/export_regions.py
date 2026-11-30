@@ -10,15 +10,25 @@ land rule), and exported as plain arrays the browser can fetch:
   little-endian, C order (row 0 = southernmost row).
 * ``web/public/data/<slug>.json`` -- grid metadata: name, lon/lat extent,
   shape, ``h_min``, the export parameters and provenance.
+* ``web/public/data/manifest.json`` -- the region list the UI dropdown is
+  built from, so adding a dataset needs no HTML/TypeScript edits.
 
 The browser rebuilds the identical model region through the rasterio-free
 `tsunami.model.geodata.region_from_arrays` -- the script verifies this
 round-trip against `region_from_raster` before writing anything, so the
 browser's bathymetry is bit-for-bit the notebooks' bathymetry.
 
+Regions are **auto-discovered**: every ``bathymetry_data/*.tiff``
+becomes a selectable region.  Its slug comes from the file name
+(``gulf_of_alaska.tiff`` -> ``gulf-of-alaska``), the display name is the
+title-cased file name, the description is the lon/lat window, and the
+downsampling ``stride`` targets a browser-friendly grid (~420 nodes on
+the long side, at most MAX_CELLS nodes).  The optional ``REGIONS``
+overrides below tune any of that per file.
+
 Usage (from the repository root):
 
-    pixi run python tools/export_regions.py [--check]
+    pixi run python tools/export_regions.py [--check] [--only SLUG]
 
 ``--check`` re-verifies existing exports without rewriting them.
 """
@@ -27,70 +37,118 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import numpy as np
+import rasterio
 
 from tsunami.model.bathymetry_raster import region_from_raster
 from tsunami.model.geodata import region_from_arrays
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_ROOT / "web" / "public" / "data"
+BATHY_DIR = REPO_ROOT / "bathymetry_data"
 
-# One configuration per dataset in bathymetry_data/.  `stride` block-
-# averages the 1-arc-minute source cells down to a browser-friendly grid
-# (a few hundred nodes per side, dx ~ 3-6 km -- fine for the ~130 km
-# dominant wavelength of the default source wavelet); `smooth_sigma`
-# (in output cells) tames grid-scale roughness of the real bed, mildly,
-# as the project document plans.  A new GeoTIFF dropped into
-# bathymetry_data/ just needs an entry here to become a selectable region.
-REGIONS = {
-    "california-coast": {
-        "name": "California Coast",
-        "description": "Southern California to northern California "
-                       "(28-40 N, 134-114 W)",
-        "file": "california_coast.tiff",
-        "stride": 3,
-        "smooth_sigma": 1.0,
-    },
-    "cascadia-basin": {
-        "name": "Cascadia Basin",
-        "description": "Offshore Oregon and Washington "
-                       "(42-47.5 N, 133-123.5 W)",
-        "file": "cascadia_basin.tiff",
-        "stride": 2,
-        "smooth_sigma": 1.0,
-    },
-    "alaskan-gulf": {
-        "name": "Alaska Gulf",
-        "description": "Gulf of Alaska (54-60.5 N, 155-135 W)",
-        "file": "alaskan_gulf.tiff",
-        "stride": 3,
-        "smooth_sigma": 1.0,
-    },
-}
+# Auto-stride targets: ~420 nodes on the grid's long side (dx ~ 3-18 km
+# depending on the window), never more than MAX_CELLS nodes so a Pyodide
+# run stays interactive.
+TARGET_NODES = 420
+MAX_CELLS = 150_000
+DEFAULT_SMOOTH_SIGMA = 1.0   # mild, in output cells (see below)
+
+# Optional per-file overrides, keyed by slug.  Anything omitted is
+# derived automatically -- a new GeoTIFF dropped into bathymetry_data/
+# works with no edits here at all.  Use this only to give a friendlier
+# name/description or to hand-tune stride/smoothing:
+#
+#   "mariana-trench": {"name": "Mariana Trench", "stride": 6},
+#
+REGIONS: dict = {}
 
 # The model's shallow cutoff [m]; identical to the notebooks' default.
 H_MIN = 100.0
 
 
-def export_region(slug, config, *, check=False):
+# ---------------------------------------------------------------------------
+# Auto-derivation helpers
+# ---------------------------------------------------------------------------
+
+def slug_for(path: Path) -> str:
+    """``gulf_of_alaska.tiff`` -> ``gulf-of-alaska``."""
+    return path.stem.lower().replace("_", "-").replace(" ", "-")
+
+
+def name_for(slug: str) -> str:
+    """``gulf-of-alaska`` -> ``Gulf of Alaska``."""
+    small = {"of", "and", "the", "de", "la"}
+    words = slug.replace("-", " ").split()
+    return " ".join(
+        w if i > 0 and w in small else w.capitalize()
+        for i, w in enumerate(words)
+    )
+
+
+def _fmt_range(lo: float, hi: float, pos: str, neg: str) -> str:
+    """Format an axis span: '47–62.5°N', '6.5°S–21°N', ..."""
+    def one(v: float) -> str:
+        return f"{abs(v):g}°{pos if v >= 0 else neg}"
+
+    if lo == hi:
+        return one(lo)
+    if lo * hi < 0:  # spans zero: label each end
+        return f"{one(lo)}–{one(hi)}"
+    return f"{abs(lo):g}–{abs(hi):g}°{pos if hi >= 0 else neg}"
+
+
+def _fmt_lat(lo: float, hi: float) -> str:
+    return _fmt_range(lo, hi, "N", "S")
+
+
+def _fmt_lon(lo: float, hi: float) -> str:
+    return _fmt_range(lo, hi, "E", "W")
+
+
+def describe(bounds) -> str:
+    """A short lon/lat description of a raster's window."""
+    west, south, east, north = bounds
+    return f"{_fmt_lat(south, north)}, {_fmt_lon(west, east)}"
+
+
+def auto_stride(width: int, height: int) -> int:
+    """Downsampling factor for a browser-friendly grid.
+
+    The long side lands near TARGET_NODES nodes and the total node count
+    stays under MAX_CELLS, so huge windows (e.g. the 45-degree-wide
+    Mariana one) coarsen gracefully while small ones keep their detail.
+    """
+    by_side = math.ceil(max(width, height) / TARGET_NODES)
+    by_area = math.ceil(math.sqrt(width * height / MAX_CELLS))
+    return max(1, by_side, by_area)
+
+
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
+
+def export_region(path: Path, *, check=False):
     """Export one GeoTIFF to ``<slug>.bin`` + ``<slug>.json``.
 
     Reads (window-free, whole file) and downsamples/smooths the bed with
     the notebook pipeline, then writes the two browser files after
     verifying that rebuilding the region from *those files* reproduces
     `region_from_raster` exactly (same mask, depths and metre grid).
-
-    Returns the metadata dict that was (or would be) written.
     """
-    src = REPO_ROOT / "bathymetry_data" / config["file"]
-    stride = config["stride"]
-    smooth_sigma = config["smooth_sigma"]
+    slug = slug_for(path)
+    override = REGIONS.get(slug, {})
+    with rasterio.open(path) as src:
+        bounds = src.bounds
+        stride = override.get("stride") or auto_stride(src.width, src.height)
+    smooth_sigma = override.get("smooth_sigma", DEFAULT_SMOOTH_SIGMA)
 
     # --- the notebook pipeline, end to end ----------------------------
     region, georef = region_from_raster(
-        src, stride=stride, h_min=H_MIN, smooth_sigma=smooth_sigma
+        path, stride=stride, h_min=H_MIN, smooth_sigma=smooth_sigma
     )
 
     # The exported field is the smoothed elevation (the Region keeps it
@@ -117,17 +175,18 @@ def export_region(slug, config, *, check=False):
     np.testing.assert_allclose(region2.h, region.h, rtol=0, atol=1e-3)
     np.testing.assert_allclose(region2.x, region.x, rtol=0, atol=1e-6)
     np.testing.assert_allclose(region2.y, region.y, rtol=0, atol=1e-6)
-    # GeoRef is eq=False (arrays in play elsewhere); compare its frame.
-    assert (georef2.lon0, georef2.lat0, georef2.ref_lat) == (
-        georef.lon0, georef.lat0, georef.ref_lat
-    )
+    # GeoRef's frame round-trips exactly at the origin (x = 0 maps back
+    # to lon0 bit-for-bit); ref_lat is rebuilt from the round-tripped lat
+    # axis, so allow its last ulp.
+    assert (georef2.lon0, georef2.lat0) == (georef.lon0, georef.lat0)
+    assert abs(georef2.ref_lat - georef.ref_lat) < 1e-9
 
     ny, nx = elevation_f32.shape
     meta = {
         "slug": slug,
-        "name": config["name"],
-        "description": config["description"],
-        "source_file": config["file"],
+        "name": override.get("name") or name_for(slug),
+        "description": override.get("description") or describe(bounds),
+        "source_file": path.name,
         "nx": nx,
         "ny": ny,
         "h_min": H_MIN,
@@ -164,8 +223,7 @@ def export_region(slug, config, *, check=False):
         elevation_f32.astype("<f4").tofile(bin_path)
         json_path.write_text(json.dumps(meta, indent=2) + "\n")
         print(f"wrote {bin_path.relative_to(REPO_ROOT)}  "
-              f"({nx} x {ny}, {bin_path.stat().st_size / 1e6:.2f} MB)")
-        print(f"wrote {json_path.relative_to(REPO_ROOT)}")
+              f"({nx} x {ny}, stride {stride}, {bin_path.stat().st_size / 1e6:.2f} MB)")
     else:
         # Verify the files already on disk match this metadata + field.
         bin_path = DATA_DIR / f"{slug}.bin"
@@ -174,12 +232,40 @@ def export_region(slug, config, *, check=False):
         assert json.loads((DATA_DIR / f"{slug}.json").read_text()) == meta
         print(f"checked {slug}: export is up to date")
 
+    print(f"  {meta['name']} — {meta['description']}")
     print(f"  grid {nx} x {ny}, dx = {region.dx / 1e3:.2f} km, "
           f"dy = {region.dy / 1e3:.2f} km, "
           f"{100 * region.wet.mean():.1f} % water, "
           f"depth {region.h[region.wet].min():.0f}-"
           f"{region.h.max():.0f} m")
     return meta
+
+
+def write_manifest(metas, *, check=False):
+    """Write (or verify) manifest.json and prune stale exports."""
+    manifest = [
+        {"slug": m["slug"], "name": m["name"], "description": m["description"]}
+        for m in sorted(metas, key=lambda m: m["slug"])
+    ]
+    expected = {f"{m['slug']}.bin" for m in metas} \
+        | {f"{m['slug']}.json" for m in metas} | {"manifest.json"}
+
+    if not check:
+        (DATA_DIR / "manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n"
+        )
+        print(f"wrote {(DATA_DIR / 'manifest.json').relative_to(REPO_ROOT)} "
+              f"({len(manifest)} regions)")
+        # Stale exports (e.g. for datasets that were replaced) go away.
+        for f in sorted(DATA_DIR.iterdir()):
+            if f.name not in expected:
+                f.unlink()
+                print(f"pruned stale export {f.name}")
+    else:
+        assert json.loads((DATA_DIR / "manifest.json").read_text()) == manifest
+        stale = [f.name for f in DATA_DIR.iterdir() if f.name not in expected]
+        assert not stale, f"stale exports present: {stale}"
+        print("checked manifest: up to date, no stale exports")
 
 
 def main():
@@ -194,10 +280,18 @@ def main():
     )
     args = parser.parse_args()
 
-    for slug, config in REGIONS.items():
+    files = sorted(BATHY_DIR.glob("*.tiff"))
+    if not files:
+        raise SystemExit(f"no GeoTIFFs found in {BATHY_DIR}")
+
+    metas = []
+    for path in files:
+        slug = slug_for(path)
         if args.only and slug != args.only:
             continue
-        export_region(slug, config, check=args.check)
+        metas.append(export_region(path, check=args.check))
+    if not args.only:
+        write_manifest(metas, check=args.check)
 
 
 if __name__ == "__main__":

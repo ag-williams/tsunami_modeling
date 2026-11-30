@@ -35,8 +35,9 @@ from tsunami.model.scenario import (
 )
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "bathymetry_data"
-REAL_FILES = ["california_coast.tiff", "alaskan_gulf.tiff",
-              "cascadia_basin.tiff"]
+REAL_FILES = ["california_coast.tiff", "cascadia_basin.tiff",
+              "gulf_of_alaska.tiff", "Guatemala_basin.tiff",
+              "mariana_trench.tiff"]
 
 
 # ---------------------------------------------------------------------------

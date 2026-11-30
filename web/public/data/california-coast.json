@@ -1,7 +1,7 @@
 {
   "slug": "california-coast",
   "name": "California Coast",
-  "description": "Southern California to northern California (28-40 N, 134-114 W)",
+  "description": "28\u201340\u00b0N, 134\u2013114\u00b0W",
   "source_file": "california_coast.tiff",
   "nx": 400,
   "ny": 240,

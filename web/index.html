@@ -3,18 +3,18 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Tsunami Propagation &amp; DAS Cable Response</title>
+    <title>Tsunami Propagation & DAS Cable Response</title>
   </head>
   <body>
     <header class="topbar">
       <div>
-        <h1>Tsunami Propagation &amp; DAS Cable Response</h1>
+        <h1>Tsunami Propagation & DAS Cable Response</h1>
         <p class="subtitle">
           Linear long-wave (CTCS) tsunami model with fibre-optic cable strain
-          &mdash; Python runs in your browser with Pyodide, no server.
+          — Python runs in your browser with Pyodide, no server.
         </p>
       </div>
-      <div id="status" class="status">Starting&hellip;</div>
+      <div id="status" class="status">Starting…</div>
     </header>
 
     <div class="app">
@@ -22,11 +22,10 @@
       <aside id="settings">
         <section>
           <h2>Region</h2>
-          <select id="region-select">
-            <option value="california-coast">California Coast</option>
-            <option value="cascadia-basin">Cascadia Basin</option>
-            <option value="alaskan-gulf">Alaska Gulf</option>
-          </select>
+          <!-- Populated at boot from data/manifest.json (see
+               tools/export_regions.py): adding a dataset needs no edits
+               here. -->
+          <select id="region-select"></select>
           <p id="region-desc" class="hint"></p>
         </section>
 
@@ -49,10 +48,10 @@
         <section>
           <h2>Tsunami source</h2>
           <p class="hint">
-            Click anywhere on the map to place the source and start the
-            simulation.
+            Click anywhere on the map to place the source; press
+            “Run simulation” to start.
           </p>
-          <p id="source-label" class="readout">source: &mdash;</p>
+          <p id="source-label" class="readout">source: —</p>
         </section>
 
         <section>
@@ -68,7 +67,7 @@
             </label>
           </div>
           <p class="hint">
-            With &ldquo;Draw cable&rdquo; active, drag across the map to lay a
+            With “Draw cable” active, drag across the map to lay a
             straight cable (it snaps to water; land is crossed by the shortest
             gap).
           </p>
@@ -96,59 +95,87 @@
 
       <!-- ============================== main ============================== -->
       <main>
-        <div class="map-wrap">
+        <div class="map-wrap" id="map-wrap">
           <canvas id="map-canvas"></canvas>
           <div id="map-hover" class="hover-readout"></div>
         </div>
 
         <div class="transport">
-          <button id="btn-restart" title="Jump to start">&#9198;</button>
-          <button id="btn-play" title="Play / pause">&#9654;</button>
+          <button id="btn-restart" title="Jump to start">⏮</button>
+          <button id="btn-play" title="Play / pause">▶</button>
           <button id="btn-reverse" title="Reverse playback direction">
-            &#8644; Fwd
+            ⇄ Fwd
           </button>
           <label class="speed">
             speed
             <select id="speed-select">
-              <option value="0.25">0.25&times;</option>
-              <option value="0.5">0.5&times;</option>
-              <option value="1" selected>1&times;</option>
-              <option value="2">2&times;</option>
-              <option value="4">4&times;</option>
-              <option value="8">8&times;</option>
+              <option value="0.25">0.25×</option>
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+              <option value="8">8×</option>
             </select>
           </label>
           <input id="scrub" type="range" min="0" max="1" value="0" step="1" />
-          <span id="time-label" class="readout">t = &mdash;</span>
+          <span id="time-label" class="readout">simulated time: —</span>
         </div>
 
-        <section class="panel">
-          <div class="panel-head">
-            <h2>Spectrogram &mdash; strain at one cable point</h2>
-            <span id="pick-label" class="readout">select a point on the cable</span>
-          </div>
-          <canvas id="spectrogram-canvas"></canvas>
-          <input
-            id="node-slider"
-            type="range"
-            min="0"
-            max="1"
-            value="0"
-            step="1"
-            title="Cable point"
-          />
-        </section>
+        <div class="das-row">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Spectrogram — strain at one cable point</h2>
+              <span id="pick-label" class="readout">select a point on the cable</span>
+            </div>
+            <canvas id="spectrogram-canvas"></canvas>
+            <input
+              id="node-slider"
+              type="range"
+              min="0"
+              max="1"
+              value="0"
+              step="1"
+              title="Cable point"
+            />
+          </section>
 
-        <section class="panel">
-          <div class="panel-head">
-            <h2>
-              Frequency&ndash;wavenumber spectrum &mdash; strain over the whole
-              cable
-            </h2>
-            <span id="fk-info" class="readout"></span>
-          </div>
-          <canvas id="fk-canvas"></canvas>
-        </section>
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Frequency–wavenumber spectrum — cable strain</h2>
+              <span id="fk-info" class="readout"></span>
+            </div>
+            <canvas id="fk-canvas"></canvas>
+            <div class="fk-window">
+              <label>
+                window start
+                <span id="fk-start-label" class="readout">—</span>
+                <input
+                  id="fk-start"
+                  type="range"
+                  min="0"
+                  max="1"
+                  value="0"
+                  step="5"
+                  disabled
+                />
+              </label>
+              <label>
+                window length
+                <span id="fk-length-label" class="readout">—</span>
+                <input
+                  id="fk-length"
+                  type="range"
+                  min="50"
+                  max="1"
+                  value="1"
+                  step="5"
+                  disabled
+                />
+              </label>
+              <button id="fk-whole" class="secondary" disabled>Whole cable</button>
+            </div>
+          </section>
+        </div>
       </main>
     </div>
 

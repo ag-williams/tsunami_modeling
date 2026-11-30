@@ -1,0 +1,27 @@
+[
+  {
+    "slug": "california-coast",
+    "name": "California Coast",
+    "description": "28\u201340\u00b0N, 134\u2013114\u00b0W"
+  },
+  {
+    "slug": "cascadia-basin",
+    "name": "Cascadia Basin",
+    "description": "42\u201347.5\u00b0N, 133\u2013123.5\u00b0W"
+  },
+  {
+    "slug": "guatemala-basin",
+    "name": "Guatemala Basin",
+    "description": "6.5\u00b0S\u201321\u00b0N, 113\u201375\u00b0W"
+  },
+  {
+    "slug": "gulf-of-alaska",
+    "name": "Gulf of Alaska",
+    "description": "47\u201362.5\u00b0N, 159\u2013130\u00b0W"
+  },
+  {
+    "slug": "mariana-trench",
+    "name": "Mariana Trench",
+    "description": "5\u201344\u00b0N, 113.5\u2013158.5\u00b0E"
+  }
+]

@@ -1,7 +1,9 @@
 r"""Load real bathymetry rasters into the model's :class:`Region`.
 
-The three dataset files in ``bathymetry_data/`` (``california_coast.tiff``,
-``alaskan_gulf.tiff``, ``cascadia_basin.tiff``) are elevation grids on a
+The dataset files in ``bathymetry_data/`` (``california_coast.tiff``,
+``cascadia_basin.tiff``, ``gulf_of_alaska.tiff``,
+``Guatemala_basin.tiff``, ``mariana_trench.tiff``) are elevation grids
+on a
 geographic (lon/lat, EPSG:4326) grid: bed elevation in metres, positive
 up (land above sea level, ocean floor below), one arc-minute cells.  This
 module turns *any* such GeoTIFF into the same :class:`Region` the solver

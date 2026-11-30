@@ -11,7 +11,7 @@ The relevent files as per the GPGN436 final project requirements are:
 - `src/tsunami/model/solver2D.py` -> The 2D numerical solver used for the simulation lives here
 - `notebooks/02_valididation_2d.ipynb` -> Contains the analytical verification for the numerical solver
 - `pixi.toml` and `environment.yml` contain package dependancies
-- `data/` -> The geotiff files for the California coast, Cascadia Basin, and Alaskan Gulf can be found in this directory. This data was obtained from the [ETOPO Global Relief Model](https://www.ncei.noaa.gov/products/etopo-global-relief-model) in 60 arc second resolution
+- `bathymetry_data/` -> The geotiff files for the California coast, Cascadia Basin, Gulf of Alaska, Guatemala Basin, and Mariana Trench can be found in this directory. This data was obtained from the [ETOPO Global Relief Model](https://www.ncei.noaa.gov/products/etopo-global-relief-model) in 60 arc second resolution
 `web/` -> Code to compile the simulation into the web browser
 
 A more detailed list of files and what they contain may be found at the very bottom of this README file.
@@ -25,17 +25,16 @@ The following assumptions were made to obtain a 2D hyperbolic equation to model 
 
 A simple 2D hyperbolic equation was used to model tsunami propagation:
 
-```
-η_tt = ∂/∂x ( g h(x) ∂η/∂x ) = c² η_xx + 2 c c_x η_x ,   c = √(g h)
-```
+$$
+\eta_{tt} = \frac{\partial}{\partial x}\left( g\,h(x)\,\frac{\partial \eta}{\partial x} \right) = c^2 \eta_{xx} + 2\,c\,c_x\,\eta_x, \qquad c = \sqrt{g\,h}
+$$
 
 solved with the CTCS scheme from the document (second order in space
 and time):
 
-```
-η_i^{n+1} = 2η_i^n − η_i^{n−1} + (g Δt²/Δx²)
-            [ h_{i+1/2}(η_{i+1}^n − η_i^n) − h_{i−1/2}(η_i^n − η_{i−1}^n) ]
-```
+$$
+\eta_i^{n+1} = 2\eta_i^n - \eta_i^{n-1} + \frac{g\,\Delta t^2}{\Delta x^2}\Big[ h_{i+1/2}\left(\eta_{i+1}^n - \eta_i^n\right) - h_{i-1/2}\left(\eta_i^n - \eta_{i-1}^n\right) \Big]
+$$
 
 * **Boundaries:** 
     * The coastline boundaries were modeled as no-flow Neumann: `∂η/∂n = 0` This causes the boundary to be a reflective wall.
@@ -107,7 +106,7 @@ where:
 | `notebooks/03_modeled_region_2d.ipynb` | Phase 3 demo: region map, wave animation, shoaling/reflection/absorption checks |
 | `notebooks/04_california_coast.ipynb` | Phase 4 demo: tsunami GIF over real California bathymetry |
 | `notebooks/05_cable_strain_fk.ipynb` | Phase 5: cable strain, windowed f–k spectrum, point spectrogram |
-| `bathymetry_data/*.tiff` | Real elevation grids (California, Alaska, Cascadia), 1 arc-min GeoTIFF |
+| `bathymetry_data/*.tiff` | Real elevation grids (California, Cascadia, Gulf of Alaska, Guatemala Basin, Mariana Trench), 1 arc-min ETOPO GeoTIFF |
 | `web/` | **The interactive simulator**: TypeScript UI + Pyodide Web Worker |
 | `web/py/simbridge.py` | App-side runner: region/scenario/DAS views for the UI (no modeling) |
 | `web/scripts/smoke.mjs` | End-to-end smoke test of the browser stack under real Pyodide (Node) |

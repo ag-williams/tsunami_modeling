@@ -1,12 +1,15 @@
-/* Tsunami + DAS simulation UI.  Plain CSS, light theme, no framework. */
+/* Tsunami + DAS simulation UI.  Plain CSS, light theme, no framework.
+   Accent palette: solid ocean blue (structure/primary) and teal green
+   (active/success) -- deliberately no gradients anywhere. */
 
 :root {
-  --bg: #f4f6f8;
+  --bg: #f2f6f8;
   --panel: #ffffff;
   --ink: #1c2430;
   --muted: #5c6875;
   --line: #d7dde3;
-  --accent: #1665ac;
+  --accent: #0e7490; /* ocean blue: structure and primary actions */
+  --accent-2: #0d9488; /* teal green: active and success states */
   --accent-ink: #ffffff;
   --warn: #b45309;
 }
@@ -29,6 +32,12 @@ body {
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
+input[type="range"],
+input[type="radio"],
+select {
+  accent-color: var(--accent);
+}
+
 /* ------------------------------- header ------------------------------- */
 
 .topbar {
@@ -38,7 +47,7 @@ body {
   gap: 16px;
   padding: 8px 20px;
   background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 3px solid var(--accent);
 }
 
 .topbar h1 {
@@ -60,7 +69,7 @@ body {
 }
 
 .status.busy {
-  color: var(--warn);
+  color: var(--accent-2);
 }
 
 .status.error {
@@ -94,7 +103,7 @@ body {
   font-size: 13px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--muted);
+  color: var(--accent);
 }
 
 #settings select,
@@ -149,7 +158,7 @@ button {
 }
 
 button:hover {
-  border-color: var(--accent);
+  border-color: var(--accent-2);
 }
 
 button.primary {
@@ -161,6 +170,11 @@ button.primary {
   font-weight: 600;
 }
 
+button.primary:hover {
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+}
+
 button.primary:disabled {
   opacity: 0.55;
   cursor: default;
@@ -168,6 +182,11 @@ button.primary:disabled {
 
 button.secondary {
   margin-top: 8px;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .progress-track {
@@ -181,17 +200,17 @@ button.secondary {
 #run-progress {
   height: 100%;
   width: 0;
-  background: var(--accent);
+  background: var(--accent-2);
   transition: width 0.15s linear;
 }
 
 /* -------------------------------- main -------------------------------- */
 
-/* The map row takes every pixel the panels and transport do not need
-   (1fr above); the rest of the rows hug their content. */
+/* The map row takes every pixel the transport and DAS panels do not
+   need; the DAS row holds the spectrogram and f-k panels side by side. */
 main {
   display: grid;
-  grid-template-rows: minmax(300px, 1fr) auto auto auto;
+  grid-template-rows: minmax(420px, 1fr) auto auto;
   min-width: 0;
   min-height: 0;
   padding: 10px 12px;
@@ -211,6 +230,10 @@ main {
   border: 1px solid var(--line);
   border-radius: 8px;
   touch-action: none;
+}
+
+.map-wrap.has-run #map-canvas {
+  border: 2px solid var(--accent-2);
 }
 
 .hover-readout {
@@ -235,6 +258,7 @@ main {
   padding: 8px 12px;
   background: var(--panel);
   border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
   border-radius: 8px;
 }
 
@@ -263,18 +287,26 @@ main {
 }
 
 #time-label {
-  min-width: 190px;
+  min-width: 275px;
   text-align: right;
   color: var(--muted);
 }
 
 /* -------------------------------- panels ------------------------------- */
 
+.das-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
+  border-top: 3px solid var(--accent);
   border-radius: 8px;
   padding: 8px 10px 4px;
+  min-width: 0;
 }
 
 .panel-head {
@@ -298,4 +330,38 @@ main {
 #node-slider {
   width: 100%;
   margin: 2px 0 6px;
+}
+
+/* f-k analysis window controls */
+.fk-window {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 10px;
+  align-items: end;
+  margin: 2px 0 6px;
+}
+
+.fk-window label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.fk-window input[type="range"] {
+  width: 100%;
+}
+
+.fk-window button {
+  margin-top: 0;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .das-row {
+    grid-template-columns: 1fr;
+  }
 }

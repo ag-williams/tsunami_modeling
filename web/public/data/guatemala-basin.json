@@ -1,0 +1,38 @@
+{
+  "slug": "guatemala-basin",
+  "name": "Guatemala Basin",
+  "description": "6.5\u00b0S\u201321\u00b0N, 113\u201375\u00b0W",
+  "source_file": "Guatemala_basin.tiff",
+  "nx": 380,
+  "ny": 275,
+  "h_min": 100.0,
+  "lon": [
+    -112.95,
+    -75.05
+  ],
+  "lat": [
+    -6.449999999999999,
+    20.950000000000003
+  ],
+  "elevation": {
+    "file": "guatemala-basin.bin",
+    "dtype": "float32",
+    "byte_order": "little",
+    "order": "C",
+    "shape": [
+      275,
+      380
+    ],
+    "units": "m",
+    "note": "bed elevation, positive up; row 0 is the south row"
+  },
+  "export": {
+    "stride": 6,
+    "smooth_sigma": 1.0,
+    "tool": "tools/export_regions.py"
+  },
+  "z_min": -6363.11083984375,
+  "z_max": 3908.891845703125,
+  "dx_m": 11030.59176106845,
+  "dy_m": 11119.492664456031
+}

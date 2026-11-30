@@ -1,7 +1,7 @@
 {
   "slug": "cascadia-basin",
   "name": "Cascadia Basin",
-  "description": "Offshore Oregon and Washington (42-47.5 N, 133-123.5 W)",
+  "description": "42\u201347.5\u00b0N, 133\u2013123.5\u00b0W",
   "source_file": "cascadia_basin.tiff",
   "nx": 285,
   "ny": 165,

@@ -32,6 +32,12 @@ const cableInfo = $("cable-info");
 const regionDesc = $("region-desc");
 const heightSlider = $<HTMLInputElement>("height-slider");
 const heightLabel = $("height-label");
+const mapWrap = $("map-wrap");
+const fkStart = $<HTMLInputElement>("fk-start");
+const fkLength = $<HTMLInputElement>("fk-length");
+const fkStartLabel = $("fk-start-label");
+const fkLengthLabel = $("fk-length-label");
+const fkWhole = $<HTMLButtonElement>("fk-whole");
 
 function setStatus(text: string, cls = ""): void {
   statusEl.textContent = text;
@@ -113,6 +119,9 @@ fkPlot.setPlaceholder(
 // Boot
 // ---------------------------------------------------------------------------
 
+/** One entry of web/public/data/manifest.json (the region dropdown). */
+type RegionManifest = { slug: string; name: string; description: string }[];
+
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
@@ -143,7 +152,25 @@ async function boot(): Promise<void> {
       `Ready — Python ${info.pythonVersion}, NumPy ${info.numpyVersion}, SciPy ${info.scipyVersion}`,
     );
 
-    await loadRegion("california-coast");
+    // The region list comes from the export manifest (written by
+    // tools/export_regions.py): adding a dataset needs no edits here.
+    const regions = await fetchJson<RegionManifest>(
+      "./data/manifest.json",
+    );
+    const select = $<HTMLSelectElement>("region-select");
+    select.innerHTML = "";
+    for (const item of regions) {
+      const option = document.createElement("option");
+      option.value = item.slug;
+      option.textContent = item.name;
+      select.appendChild(option);
+    }
+    if (regions.length === 0) {
+      throw new Error(
+        "no regions in data/manifest.json — run tools/export_regions.py",
+      );
+    }
+    await loadRegion(regions[0].slug);
   } catch (err) {
     console.error(err);
     setStatus(`Error: ${err instanceof Error ? err.message : err}`, "error");
@@ -169,6 +196,7 @@ async function loadRegion(slug: string): Promise<void> {
   sourceState = null;
   cableEndsState = null;
   spectrogramCache.clear();
+  mapWrap.classList.remove("has-run");
   map.setRegion(meta, elevation, wet);
   map.setLayer("bathymetry");
   ($("layer-bathymetry") as HTMLInputElement).checked = true;
@@ -246,6 +274,7 @@ async function doRun(): Promise<void> {
     map.setCableEnds(cableEndsState);
     map.setCableGeom(cableGeom);
     map.setLayer("wave");
+    mapWrap.classList.add("has-run");
     ($("layer-wave") as HTMLInputElement).checked = true;
 
     scrub.max = String(run.shape[0] - 1);
@@ -259,6 +288,7 @@ async function doRun(): Promise<void> {
         `cable: ${fmtKm(cableGeom.u[cableGeom.n - 1])}, ${cableGeom.n} nodes, ` +
         `depth ${fmtKm(depthMin)}–${fmtKm(depthMax)}`;
       selectNode(Math.floor(cableGeom.n / 2));
+      configureFkControls();
       void refreshFk();
     } else {
       cableInfo.textContent = "cable: none drawn";
@@ -333,7 +363,8 @@ function renderFrame(): void {
   map.setFrame(frame);
   scrub.value = String(frame);
   timeLabel.textContent =
-    `t = ${fmtClock(run.times[frame])} / ${fmtClock(run.times[run.shape[0] - 1])}` +
+    `simulated time: ${fmtDuration(run.times[frame])} — of ` +
+    `${fmtDuration(run.times[run.shape[0] - 1])}` +
     ` · frame ${frame + 1}/${run.shape[0]}`;
 }
 
@@ -352,12 +383,54 @@ function updateDirectionButton(): void {
 function clearDasiPlots(): void {
   pickLabel.textContent = "select a point on the cable";
   fkInfo.textContent = "";
+  configureFkControls(false);
   spectrogramPlot.setPlaceholder(
     "Draw a cable, run the simulation, then click a point on the cable",
   );
   fkPlot.setPlaceholder(
     "Draw a cable and run the simulation to see its f–k spectrum",
   );
+}
+
+// ---------------------------------------------------------------------------
+// f-k analysis window (start + length along the cable)
+// ---------------------------------------------------------------------------
+
+function fkTotalKm(): number {
+  return cableGeom ? cableGeom.u[cableGeom.n - 1] / 1000 : 0;
+}
+
+function updateFkLabels(): void {
+  fkLengthLabel.textContent = `${parseFloat(fkLength.value).toFixed(0)} km`;
+  fkStartLabel.textContent = `${parseFloat(fkStart.value).toFixed(0)} km`;
+}
+
+function configureFkControls(enabled = !!cableGeom): void {
+  fkStart.disabled = !enabled;
+  fkLength.disabled = !enabled;
+  fkWhole.disabled = !enabled;
+  if (!enabled) {
+    fkStartLabel.textContent = "—";
+    fkLengthLabel.textContent = "—";
+    return;
+  }
+  const totalKm = Math.ceil(fkTotalKm());
+  fkLength.min = "50"; // keep enough nodes for a meaningful transform
+  fkLength.max = String(totalKm);
+  fkLength.value = String(totalKm); // default: whole cable
+  fkStart.min = "0";
+  fkStart.max = "0"; // no room to slide until the length shrinks
+  fkStart.value = "0";
+  updateFkLabels();
+}
+
+/** The requested window (metres), or undefined for the whole cable. */
+function fkWindow(): { u0: number; length: number } | undefined {
+  if (!cableGeom) return undefined;
+  const lengthKm = parseFloat(fkLength.value);
+  const startKm = parseFloat(fkStart.value);
+  if (lengthKm >= fkTotalKm() - 1e-6) return undefined; // whole cable
+  return { u0: startKm * 1000, length: lengthKm * 1000 };
 }
 
 function selectNode(node: number): void {
@@ -402,7 +475,8 @@ async function refreshSpectrogram(node: number): Promise<void> {
 
 async function refreshFk(): Promise<void> {
   try {
-    const msg = await client.fk();
+    const win = fkWindow();
+    const msg = await client.fk(win);
     fkPlot.draw({
       x: msg.f,
       y: msg.k,
@@ -415,8 +489,11 @@ async function refreshFk(): Promise<void> {
       xRange: [-0.005, 0.005],
       yRange: [-5e-4, 5e-4],
     });
+    const where = win
+      ? `u = ${fmtKm(msg.u0)}–${fmtKm(msg.u0 + msg.length)}`
+      : "whole cable";
     fkInfo.textContent =
-      `whole cable · ${fmtKm(msg.length)} aperture · ` +
+      `${where} · ${fmtKm(msg.length)} aperture · ` +
       `Δk = ${((2 * Math.PI / msg.length) * 1000).toFixed(3)} rad/km`;
   } catch (err) {
     console.error(err);
@@ -436,6 +513,15 @@ function fmtClock(s: number): string {
   const m = Math.floor((total % 3600) / 60);
   const sec = total % 60;
   return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+/** Spelled-out duration for the time bar: "0 h 23 min 15 s". */
+function fmtDuration(s: number): string {
+  const total = Math.max(0, Math.round(s));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  return `${h} h ${m} min ${sec} s`;
 }
 
 function fmtKm(meters: number): string {
@@ -523,6 +609,28 @@ $("speed-select").addEventListener("change", (e) => {
 
 nodeSlider.addEventListener("input", () => {
   selectNode(parseInt(nodeSlider.value, 10));
+});
+
+fkLength.addEventListener("input", () => {
+  // Shorter windows may slide along the cable; keep start + length inside.
+  const totalKm = fkTotalKm();
+  const lengthKm = parseFloat(fkLength.value);
+  fkStart.max = String(Math.max(0, Math.round(totalKm - lengthKm)));
+  if (parseFloat(fkStart.value) > parseFloat(fkStart.max)) {
+    fkStart.value = fkStart.max;
+  }
+  updateFkLabels();
+  void refreshFk();
+});
+
+fkStart.addEventListener("input", () => {
+  updateFkLabels();
+  void refreshFk();
+});
+
+fkWhole.addEventListener("click", () => {
+  configureFkControls();
+  void refreshFk();
 });
 
 void boot();
