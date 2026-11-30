@@ -1,0 +1,21 @@
+{
+  "name": "tsunami-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Interactive tsunami + DAS simulation UI (Pyodide in a Web Worker)",
+  "scripts": {
+    "predev": "node scripts/copy-python.mjs",
+    "dev": "vite",
+    "prebuild": "node scripts/copy-python.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "smoke": "node scripts/copy-python.mjs && node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "pyodide": "314.0.8",
+    "typescript": "^5.9.0",
+    "vite": "^7.1.0"
+  }
+}

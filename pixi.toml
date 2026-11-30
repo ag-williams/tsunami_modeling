@@ -1,0 +1,35 @@
+[workspace]
+authors = ["Anna Williams <agwilliams@mines.edu>"]
+channels = ["conda-forge"]
+name = "tsunami_modeling"
+platforms = ["osx-arm64"]
+version = "0.1.0"
+
+[tasks]
+test = "pytest -q"
+notebook = "jupyter lab notebooks"
+web-dev = { cmd = "npm run dev", cwd = "web" }
+web-build = { cmd = "npm run build", cwd = "web" }
+
+[dependencies]
+python = ">=3.15.2,<3.16"
+jupyter = ">=1.1.1,<2"
+numpy = ">=2.5.5,<3"
+matplotlib = ">=3.11.2,<4"
+scipy = "*"
+pytest = "*"
+rasterio = ">=1.5.2,<2"
+
+# The browser app (web/) is plain TypeScript built with Vite; Node is
+# provided here so `pixi run web-dev` / `web-build` work without a global
+# Node install.  CI uses actions/setup-node instead (see .github/).
+[feature.web.dependencies]
+nodejs = ">=22,<25"
+
+[environments]
+web = ["web"]
+
+# Install this repository as an editable package so that notebooks and
+# tests can simply `import tsunami` from any working directory.
+[pypi-dependencies]
+tsunami = { path = ".", editable = true }

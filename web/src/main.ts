@@ -1,0 +1,522 @@
+// Application orchestration: settings panel, map, playback and the two
+// DAS views.  All physics runs in the Pyodide worker (see worker.ts /
+// web/py/simbridge.py); this module only wires DOM events and draws.
+
+import "./styles.css";
+
+import { HeatmapPlot, type HeatmapData } from "./plots";
+import { MapView } from "./map";
+import type { CableGeom, RegionMeta, RunResultMsg } from "./protocol";
+import { SimClient } from "./simclient";
+
+// Frames per second of playback at 1x (the 4 h run then takes ~19 s).
+const BASE_FPS = 8;
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`missing element #${id}`);
+  return el as T;
+};
+
+const statusEl = $("status");
+const progressEl = $("run-progress");
+const runButton = $<HTMLButtonElement>("run-button");
+const scrub = $<HTMLInputElement>("scrub");
+const timeLabel = $("time-label");
+const nodeSlider = $<HTMLInputElement>("node-slider");
+const pickLabel = $("pick-label");
+const fkInfo = $("fk-info");
+const hoverEl = $("map-hover");
+const sourceLabel = $("source-label");
+const cableInfo = $("cable-info");
+const regionDesc = $("region-desc");
+const heightSlider = $<HTMLInputElement>("height-slider");
+const heightLabel = $("height-label");
+
+function setStatus(text: string, cls = ""): void {
+  statusEl.textContent = text;
+  statusEl.className = `status ${cls}`;
+}
+
+function setProgress(fraction: number): void {
+  progressEl.style.width = `${Math.round(fraction * 100)}%`;
+}
+
+// ---------------------------------------------------------------------------
+// Application state
+// ---------------------------------------------------------------------------
+
+const client = new SimClient();
+
+let meta: RegionMeta | null = null;
+let elevation: Float32Array | null = null;
+let wet: Uint8Array | null = null;
+let run: RunResultMsg | null = null;
+let cableGeom: CableGeom | null = null;
+let pickNode: number | null = null;
+
+// Geo state mirrored from the map interactions (what a re-run uses).
+let sourceState: [number, number] | null = null;
+let cableEndsState: [[number, number], [number, number]] | null = null;
+
+// Playback state.
+let frame = 0;
+let playing = false;
+let direction: 1 | -1 = 1;
+let speed = 1;
+let lastTs: number | null = null;
+let frameAccum = 0;
+
+const spectrogramCache = new Map<number, HeatmapData>();
+
+// ---------------------------------------------------------------------------
+// Map + plots
+// ---------------------------------------------------------------------------
+
+const map = new MapView($<HTMLCanvasElement>("map-canvas"), {
+  onSource: (lonLat) => {
+    setSource(lonLat);
+    void doRun();
+  },
+  onCable: (ends) => {
+    cableEndsState = ends;
+    cableGeom = null;
+    map.setCableGeom(null);
+    map.setCableEnds(ends);
+    cableInfo.textContent =
+      `cable: drawn (${fmtLon(ends[0][0])}, ${fmtLat(ends[0][1])}) → ` +
+      `(${fmtLon(ends[1][0])}, ${fmtLat(ends[1][1])}) — re-run to record it`;
+    clearDasiPlots();
+  },
+  onPick: (node) => {
+    selectNode(node);
+  },
+  onHover: (text) => {
+    hoverEl.textContent = text;
+  },
+});
+
+const spectrogramPlot = new HeatmapPlot(
+  $<HTMLCanvasElement>("spectrogram-canvas"),
+);
+spectrogramPlot.setPlaceholder(
+  "Draw a cable, run the simulation, then click a point on the cable",
+);
+const fkPlot = new HeatmapPlot($<HTMLCanvasElement>("fk-canvas"));
+fkPlot.setPlaceholder(
+  "Draw a cable and run the simulation to see its f–k spectrum",
+);
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+async function boot(): Promise<void> {
+  try {
+    setStatus("Loading Python sources…");
+    const manifest = await fetchJson<{ files: string[] }>("./py/manifest.json");
+    const pyFiles = await Promise.all(
+      manifest.files.map(async (path) => ({
+        path,
+        text: await (await fetch(`./py/${path}`)).text(),
+      })),
+    );
+
+    setStatus("Starting Pyodide (downloads ~15 MB once)…", "busy");
+    const info = await client.init(pyFiles, (_phase, fraction) => {
+      setProgress(fraction);
+      setStatus(
+        `Loading Python runtime & scientific packages… ${Math.round(fraction * 100)}%`,
+        "busy",
+      );
+    });
+    setProgress(0);
+    setStatus(
+      `Ready — Python ${info.pythonVersion}, NumPy ${info.numpyVersion}, SciPy ${info.scipyVersion}`,
+    );
+
+    await loadRegion("california-coast");
+  } catch (err) {
+    console.error(err);
+    setStatus(`Error: ${err instanceof Error ? err.message : err}`, "error");
+  }
+}
+
+async function loadRegion(slug: string): Promise<void> {
+  setStatus(`Loading region ${slug}…`, "busy");
+  meta = await fetchJson<RegionMeta>(`./data/${slug}.json`);
+  const buf = await (await fetch(`./data/${slug}.bin`)).arrayBuffer();
+  elevation = new Float32Array(buf);
+
+  // The land rule, mirrored from tsunami.model.geodata.land_mask:
+  // water is strictly deeper than the shallow cutoff.
+  wet = new Uint8Array(meta.nx * meta.ny);
+  for (let i = 0; i < wet.length; i++) {
+    wet[i] = elevation[i] < -meta.h_min ? 1 : 0;
+  }
+
+  run = null;
+  cableGeom = null;
+  pickNode = null;
+  sourceState = null;
+  cableEndsState = null;
+  spectrogramCache.clear();
+  map.setRegion(meta, elevation, wet);
+  map.setLayer("bathymetry");
+  ($("layer-bathymetry") as HTMLInputElement).checked = true;
+  regionDesc.textContent =
+    `${meta.description} — ${meta.nx}×${meta.ny} nodes, ` +
+    `${fmtKm(meta.dx_m)}×${fmtKm(meta.dy_m)} per cell`;
+  cableInfo.textContent = "cable: none drawn";
+  clearDasiPlots();
+  resetPlayback();
+
+  // Sensible default source: the water cell nearest the map centre.
+  setSource(defaultSource());
+  await client.loadRegion(meta, elevation);
+  setStatus(`Ready — ${meta.name}`);
+  await doRun();
+}
+
+function defaultSource(): [number, number] {
+  const m = meta!;
+  let best = 0;
+  let bestD = Infinity;
+  const cx = (m.nx - 1) / 2;
+  const cy = (m.ny - 1) / 2;
+  for (let r = 0; r < m.ny; r++) {
+    for (let c = 0; c < m.nx; c++) {
+      if (!wet![r * m.nx + c]) continue;
+      const d = (c - cx) ** 2 + (r - cy) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = r * m.nx + c;
+      }
+    }
+  }
+  const r = Math.floor(best / m.nx);
+  const c = best % m.nx;
+  return [
+    m.lon[0] + (c / (m.nx - 1)) * (m.lon[1] - m.lon[0]),
+    m.lat[0] + (r / (m.ny - 1)) * (m.lat[1] - m.lat[0]),
+  ];
+}
+
+function setSource(lonLat: [number, number]): void {
+  sourceState = lonLat;
+  map.setSource(lonLat);
+  sourceLabel.textContent = `source: ${fmtLon(lonLat[0])}, ${fmtLat(lonLat[1])}`;
+}
+
+// ---------------------------------------------------------------------------
+// Running the simulation
+// ---------------------------------------------------------------------------
+
+async function doRun(): Promise<void> {
+  if (!meta) return;
+  if (!sourceState) {
+    setStatus("Click the map to place the tsunami source first.", "error");
+    return;
+  }
+
+  runButton.disabled = true;
+  playing = false;
+  setStatus("Running simulation…", "busy");
+  setProgress(0);
+  try {
+    run = await client.run(
+      meta.slug,
+      parseFloat(heightSlider.value),
+      sourceState,
+      cableEndsState,
+      (_phase, fraction) => setProgress(fraction),
+    );
+    setProgress(1);
+    setTimeout(() => setProgress(0), 400);
+
+    cableGeom = run.cable;
+    map.setRun(run.frames, run.shape, run.waveMax);
+    map.setCableEnds(cableEndsState);
+    map.setCableGeom(cableGeom);
+    map.setLayer("wave");
+    ($("layer-wave") as HTMLInputElement).checked = true;
+
+    scrub.max = String(run.shape[0] - 1);
+    nodeSlider.max = cableGeom ? String(cableGeom.n - 1) : "1";
+    spectrogramCache.clear();
+
+    if (cableGeom) {
+      const depthMin = Math.min(...cableGeom.h);
+      const depthMax = Math.max(...cableGeom.h);
+      cableInfo.textContent =
+        `cable: ${fmtKm(cableGeom.u[cableGeom.n - 1])}, ${cableGeom.n} nodes, ` +
+        `depth ${fmtKm(depthMin)}–${fmtKm(depthMax)}`;
+      selectNode(Math.floor(cableGeom.n / 2));
+      void refreshFk();
+    } else {
+      cableInfo.textContent = "cable: none drawn";
+      clearDasiPlots();
+    }
+
+    frame = 0;
+    frameAccum = 0;
+    direction = 1;
+    updateDirectionButton();
+    playing = true;
+    updatePlayButton();
+    startLoop();
+    setStatus(
+      `Simulated ${fmtClock(run.times[run.shape[0] - 1])} in ${run.nSteps} steps ` +
+        `(dt = ${run.dt.toFixed(1)} s) — playback ${run.shape[0]} frames`,
+    );
+  } catch (err) {
+    console.error(err);
+    setStatus(`Error: ${err instanceof Error ? err.message : err}`, "error");
+  } finally {
+    runButton.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Playback
+// ---------------------------------------------------------------------------
+
+function resetPlayback(): void {
+  playing = false;
+  frame = 0;
+  frameAccum = 0;
+  direction = 1;
+  scrub.value = "0";
+  timeLabel.textContent = "t = —";
+  updatePlayButton();
+  updateDirectionButton();
+}
+
+function startLoop(): void {
+  if (lastTs !== null) return; // already running
+  lastTs = performance.now();
+  const step = (ts: number) => {
+    const prev = lastTs ?? ts;
+    lastTs = ts;
+    if (playing && run) {
+      const dtSec = Math.min(0.25, (ts - prev) / 1000);
+      frameAccum += direction * speed * BASE_FPS * dtSec;
+      const n = run.shape[0];
+      while (frameAccum >= 1 || frameAccum <= -1) {
+        const sign = Math.sign(frameAccum);
+        const next = frame + sign;
+        frameAccum -= sign;
+        if (next < 0 || next >= n) {
+          playing = false;
+          updatePlayButton();
+          frameAccum = 0;
+          break;
+        }
+        frame = next;
+      }
+      renderFrame();
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function renderFrame(): void {
+  if (!run) return;
+  map.setFrame(frame);
+  scrub.value = String(frame);
+  timeLabel.textContent =
+    `t = ${fmtClock(run.times[frame])} / ${fmtClock(run.times[run.shape[0] - 1])}` +
+    ` · frame ${frame + 1}/${run.shape[0]}`;
+}
+
+function updatePlayButton(): void {
+  $("btn-play").innerHTML = playing ? "&#10074;&#10074;" : "&#9654;";
+}
+
+function updateDirectionButton(): void {
+  $("btn-reverse").innerHTML = direction === 1 ? "&#8644; Fwd" : "&#8644; Rev";
+}
+
+// ---------------------------------------------------------------------------
+// DAS views
+// ---------------------------------------------------------------------------
+
+function clearDasiPlots(): void {
+  pickLabel.textContent = "select a point on the cable";
+  fkInfo.textContent = "";
+  spectrogramPlot.setPlaceholder(
+    "Draw a cable, run the simulation, then click a point on the cable",
+  );
+  fkPlot.setPlaceholder(
+    "Draw a cable and run the simulation to see its f–k spectrum",
+  );
+}
+
+function selectNode(node: number): void {
+  if (!cableGeom) return;
+  pickNode = Math.max(0, Math.min(cableGeom.n - 1, node));
+  map.setPickNode(pickNode);
+  nodeSlider.value = String(pickNode);
+  pickLabel.textContent =
+    `u = ${fmtKm(cableGeom.u[pickNode])} · depth ${fmtKm(cableGeom.h[pickNode])}` +
+    ` · node ${pickNode + 1}/${cableGeom.n}`;
+  void refreshSpectrogram(pickNode);
+}
+
+async function refreshSpectrogram(node: number): Promise<void> {
+  const cached = spectrogramCache.get(node);
+  if (cached) {
+    spectrogramPlot.draw(cached);
+    return;
+  }
+  try {
+    const msg = await client.spectrogram(node);
+    const data: HeatmapData = {
+      x: msg.t,
+      y: msg.f,
+      values: msg.power,
+      xLabel: "sim time",
+      yLabel: "frequency [mHz]",
+      xFormat: (v) => fmtClock(v),
+      yFormat: (v) => (v * 1000).toFixed(2),
+    };
+    spectrogramCache.set(node, data);
+    if (pickNode === node) spectrogramPlot.draw(data);
+  } catch (err) {
+    console.error(err);
+    spectrogramPlot.setPlaceholder(
+      `Spectrogram failed: ${err instanceof Error ? err.message : err}`,
+    );
+  }
+}
+
+async function refreshFk(): Promise<void> {
+  try {
+    const msg = await client.fk();
+    fkPlot.draw({
+      x: msg.f,
+      y: msg.k,
+      values: msg.power,
+      xLabel: "frequency [mHz]",
+      yLabel: "wavenumber k [rad/km]",
+      xFormat: (v) => (v * 1000).toFixed(2),
+      yFormat: (v) => (v * 1000).toFixed(3),
+    });
+    fkInfo.textContent =
+      `whole cable · ${fmtKm(msg.length)} aperture · ` +
+      `Δk = ${((2 * Math.PI / msg.length) * 1000).toFixed(3)} rad/km`;
+  } catch (err) {
+    console.error(err);
+    fkPlot.setPlaceholder(
+      `f–k failed: ${err instanceof Error ? err.message : err}`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+function fmtClock(s: number): string {
+  const total = Math.max(0, Math.round(s));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function fmtKm(meters: number): string {
+  return `${(meters / 1000).toFixed(meters < 10000 ? 2 : 0)} km`;
+}
+
+function fmtLon(lon: number): string {
+  return `${Math.abs(lon).toFixed(2)}°${lon < 0 ? "W" : "E"}`;
+}
+
+function fmtLat(lat: number): string {
+  return `${Math.abs(lat).toFixed(2)}°${lat < 0 ? "S" : "N"}`;
+}
+
+// ---------------------------------------------------------------------------
+// DOM wiring
+// ---------------------------------------------------------------------------
+
+$("region-select").addEventListener("change", (e) => {
+  void loadRegion((e.target as HTMLSelectElement).value);
+});
+
+heightSlider.addEventListener("input", () => {
+  heightLabel.textContent = `${parseFloat(heightSlider.value).toFixed(1)} m`;
+});
+
+for (const [id, mode] of [
+  ["mode-source", "source"],
+  ["mode-cable", "cable"],
+] as const) {
+  $(id).addEventListener("change", () => map.setMode(mode));
+}
+
+for (const [id, layer] of [
+  ["layer-bathymetry", "bathymetry"],
+  ["layer-wave", "wave"],
+] as const) {
+  $(id).addEventListener("change", () => map.setLayer(layer));
+}
+
+$("cable-clear").addEventListener("click", () => {
+  cableEndsState = null;
+  cableGeom = null;
+  pickNode = null;
+  map.setCableEnds(null);
+  map.setCableGeom(null);
+  map.setPickNode(null);
+  cableInfo.textContent = "cable: none drawn";
+  clearDasiPlots();
+});
+
+runButton.addEventListener("click", () => void doRun());
+
+$("btn-play").addEventListener("click", () => {
+  if (!run) return;
+  if (!playing && frame === run.shape[0] - 1 && direction === 1) frame = 0;
+  if (!playing && frame === 0 && direction === -1) frame = run.shape[0] - 1;
+  playing = !playing;
+  updatePlayButton();
+  startLoop();
+});
+
+$("btn-reverse").addEventListener("click", () => {
+  direction = direction === 1 ? -1 : 1;
+  updateDirectionButton();
+});
+
+$("btn-restart").addEventListener("click", () => {
+  frame = 0;
+  frameAccum = 0;
+  renderFrame();
+});
+
+scrub.addEventListener("input", () => {
+  playing = false;
+  updatePlayButton();
+  frame = parseInt(scrub.value, 10);
+  frameAccum = 0;
+  renderFrame();
+});
+
+$("speed-select").addEventListener("change", (e) => {
+  speed = parseFloat((e.target as HTMLSelectElement).value);
+});
+
+nodeSlider.addEventListener("input", () => {
+  selectNode(parseInt(nodeSlider.value, 10));
+});
+
+void boot();

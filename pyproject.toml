@@ -1,0 +1,20 @@
+# Packaging metadata for the `tsunami` package (the modeling code).
+#
+# The modeling code lives in `src/tsunami/` and is kept strictly separate
+# from any UI code, as required by the project document.  The package is
+# installed editable into the pixi environment (see pixi.toml).
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tsunami"
+version = "0.1.0"
+description = "Linear long-wave (shallow-water) tsunami model with CTCS numerics"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tsunami"]

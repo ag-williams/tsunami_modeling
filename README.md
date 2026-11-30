@@ -17,9 +17,11 @@ browser UI.
 | `src/tsunami/model/analytics2d.py` | Exact 2-D rectangular-basin standing wave |
 | `src/tsunami/model/bathymetry1d.py` | Analytic bathymetry profiles (constant depth, sloping beach) |
 | `src/tsunami/model/bathymetry2d.py` | The modelled region: smooth shelf depth, land mask, coastline |
+| `src/tsunami/model/geodata.py` | Rasterio-free geography: `GeoRef`, `land_mask`, `region_from_arrays` (also runs in Pyodide) |
 | `src/tsunami/model/bathymetry_raster.py` | Real bathymetry: GeoTIFF -> `Region` (land mask, windowing, smoothing) |
 | `src/tsunami/model/instruments.py` | Instrument layer: cable strain equation, f–k spectrum, spectrogram |
 | `src/tsunami/model/scenario.py` | Scenario: seismic source, absorbing layer, region run driver |
+| `tools/export_regions.py` | Dev-side: GeoTIFFs -> browser-ready float32 arrays + metadata |
 | `tests/test_solver1d.py` | pytest: convergence order, wave speed, energy, input validation |
 | `tests/test_solver2d.py` | pytest: 2-D convergence, y-uniform reduction vs 1-D, wavefront, energy, CFL |
 | `tests/test_bathymetry2d.py` | pytest: region geometry, coastline shape, shoaling, smoothness, validation |
@@ -32,6 +34,10 @@ browser UI.
 | `notebooks/04_california_coast.ipynb` | Phase 4 demo: tsunami GIF over real California bathymetry |
 | `notebooks/05_cable_strain_fk.ipynb` | Phase 5: cable strain, windowed f–k spectrum, point spectrogram |
 | `bathymetry_data/*.tiff` | Real elevation grids (California, Alaska, Cascadia), 1 arc-min GeoTIFF |
+| `web/` | **The interactive simulator**: TypeScript UI + Pyodide Web Worker |
+| `web/py/simbridge.py` | App-side runner: region/scenario/DAS views for the UI (no modeling) |
+| `web/scripts/smoke.mjs` | End-to-end smoke test of the browser stack under real Pyodide (Node) |
+| `.github/workflows/deploy.yml` | GitHub Actions: build `web/`, publish to GitHub Pages |
 | `final_project_brainstorming.md` | Project scope document |
 
 The wave model (solvers, scenario) is deliberately kept free of UI,
@@ -246,10 +252,63 @@ where the wave crosses the cable perpendicularly (`cos²θ = 0`) and peaks where
 the wave runs along it.
 
 ## Roadmap
+## Web application (`web/`)
 
-* **Next:** the Pyodide-based web UI (settings panel, map with
-  bathymetry/wave-height toggle, cable drawing tool, playback controls,
-  cable-point spectrogram), keeping the modelling code unchanged in the browser.
-* **Later:** DAS refinements (gauge-length averaging, cable routing around
-  land, velocity output); more real bathymetry datasets load through the same
-  `Region` + `wet` interface (Alaska and Cascadia files already do).
+The interactive simulator runs **the same model code in the browser**:
+`src/tsunami/` is copied verbatim into the site at build time
+(`web/scripts/copy-python.mjs`) and executed by **Pyodide in a Web
+Worker** (pinned `v314.0.8` from the jsDelivr CDN; NumPy 2.4 + SciPy
+1.18), so the interface stays responsive and no server is involved.
+
+**Layout** — UI and modeling are strictly separate (project requirement):
+
+* `web/src/` — TypeScript UI (no framework): settings panel, canvas map
+  (bathymetry / wave-height toggle, click-to-source, straight-cable
+  drawing tool), playback bar (play/pause/reverse/fast-forward/scrub),
+  and the two DAS panels (cable-point spectrogram, cable-wide f–k).
+* `web/src/worker.ts` — the only place Python runs; request/response RPC
+  (`web/src/protocol.ts`).
+* `web/py/simbridge.py` — app-side orchestration: builds the `Region`
+  from the exported arrays, runs one scenario with `on_step` cable
+  sampling, and computes `strain_from_ssh` / `spectrogram` /
+  `fk_spectrum` on demand.  No modeling lives here.
+
+**Data path** — rasterio/GDAL never runs in the browser:
+`tools/export_regions.py` reads the GeoTIFFs dev-side with the exact
+notebook pipeline (stride block-averaging + Gaussian smoothing +
+`h_min` cutoff), verifies the exported arrays rebuild a bit-identical
+`Region` through `geodata.region_from_arrays`, and writes
+`web/public/data/<slug>.{bin,json}` (~0.8 MB total for the three
+regions).  Re-export with `pixi run python tools/export_regions.py`.
+
+**Simulation** — one click of the map runs 4 h of simulated time on the
+region's CFL step (dt ≈ 10 s, ~1500 steps, a few seconds under
+Pyodide), saving ~150 wave frames for playback and sampling the cable's
+strain record at *every* step for the DAS analyses.  The source is the
+Phase 4/5 zero-mean wavelet (σ = 30 km) with absorbing edges on all
+four sides; the f–k panel shows the whole-cable spectrum (oblique
+cables are uniformised by `resample_trace` first).
+
+**Run it locally:**
+
+```bash
+pixi run -e web -- npm install    # once (Node comes from pixi)
+pixi run web-dev                  # http://localhost:5173
+pixi run web-build                # -> web/dist (what Pages serves)
+pixi run -e web -- npm run smoke  # end-to-end check under real Pyodide
+```
+
+**Deploy** — pushing to `main` runs `.github/workflows/deploy.yml`
+(`npm ci && npm run build` -> `actions/deploy-pages`).  One manual step:
+repo **Settings → Pages → Source: "GitHub Actions"**.
+
+## Roadmap
+
+* **Done:** the Pyodide web UI (settings panel, bathymetry/wave-height
+  map toggle, cable drawing tool, playback controls, cable-point
+  spectrogram, f–k spectrum) deployed on GitHub Pages.
+* **Later:** f–k window controls (the `cable_segment` path is already in
+  `simbridge.get_fk`); DAS refinements (gauge-length averaging, cable
+  routing around land, velocity output); more real bathymetry datasets
+  load through the same `Region` + `wet` interface (a new GeoTIFF needs
+  only one entry in `tools/export_regions.py`).

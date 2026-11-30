@@ -1,0 +1,62 @@
+# Build the browser app (web/) and publish it to GitHub Pages.
+#
+# The published site is fully static: the Python model runs in the
+# browser via Pyodide (loaded from its CDN), so CI only installs the
+# Node toolchain, builds web/, and deploys the resulting dist/ folder.
+#   1. Enable Pages once: repo Settings -> Pages -> Source "GitHub Actions".
+#   2. Push to main; this workflow builds and deploys.
+name: Deploy web app to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "src/tsunami/**"
+      - "tools/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Cancel superseded deploys; one live deployment at a time.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install and build (copies src/tsunami into the site)
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

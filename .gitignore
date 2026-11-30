@@ -1,0 +1,18 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# jupyter
+.ipynb_checkpoints/
+
+
+# documents
+Final*
+
+# web app: generated artifacts (web/public/data is committed -- it is
+# the export output the site serves; web/public/py is copied from src/
+# at build time by web/scripts/copy-python.mjs)
+web/node_modules/
+web/dist/
+web/public/py/
+

@@ -31,6 +31,9 @@ would record, and provides the two standard DAS views of that record.
   start position and any width (default :data:`SEGMENT_LENGTH` = 38.3
   km).  Because a record is collected once for the whole cable, sliding
   or resizing the window is just a slice -- no re-running.
+* :func:`resample_trace` -- resample a record onto a uniform arclength
+  grid (obliquely drawn cables snap to a non-uniform staircase of grid
+  nodes; the f-k transform needs uniform samples).
 * :func:`fk_spectrum` -- frequency-wavenumber spectrum of a cable trace
   (the cable-wide DAS view).
 * :func:`spectrogram` -- short-time Fourier transform at one cable point
@@ -66,6 +69,7 @@ __all__ = [
     "cable_trace",
     "fk_spectrum",
     "propagation_angle",
+    "resample_trace",
     "seismic_strain_k",
     "spectrogram",
     "strain_from_ssh",
@@ -283,6 +287,83 @@ def cable_segment(cable, u0, length=SEGMENT_LENGTH):
                  x=cable.x[sl], y=cable.y[sl], u=cable.u[sl],
                  h=cable.h[sl], tangent=cable.tangent,
                  index=np.asarray(cable.index)[sl])
+
+
+def resample_trace(signal, u, *, n=None, du=None):
+    """Resample a cable record onto a uniform arclength grid.
+
+    A cable drawn freely across a region snaps to a staircase of grid
+    nodes whose arclength spacing is *not* uniform (oblique lines
+    alternate between x- and y-steps), but
+    :func:`fk_spectrum` -- a Fourier transform along the cable -- needs
+    uniform samples.  This interpolates any such record onto ``n``
+    uniformly spaced points spanning ``[u[0], u[-1]]``, which is exactly
+    what the f-k analysis wants; :func:`spectrogram` at a single point
+    needs no resampling.
+
+    Parameters
+    ----------
+    signal : array_like, shape (..., nu)
+        Record sampled at the cable nodes (e.g. strain or SSHA of shape
+        ``(nt, nu)``).  The *last* axis is the cable axis and is the one
+        resampled; leading axes pass through unchanged.
+    u : array_like, shape (nu,)
+        Node arclength [m], strictly increasing.
+    n : int, optional
+        Number of uniform samples (``>= 2``).  Default: ``nu`` (the
+        sample count is preserved).
+    du : float, optional
+        Uniform spacing [m] (``> 0``) -- an alternative to ``n``; the
+        resulting ``n`` is ``round((u[-1] - u[0]) / du) + 1`` and the
+        realised spacing is ``linspace``-uniform, i.e. within one sample
+        of ``du``.  Pass at most one of ``n`` and ``du``.
+
+    Returns
+    -------
+    signal_out : numpy.ndarray, shape (..., n)
+        The record interpolated (linearly) onto the uniform grid; same
+        dtype-``float`` treatment as ``np.interp``.
+    u_out : numpy.ndarray, shape (n,)
+        The uniform arclength grid [m], exactly evenly spaced -- feed
+        ``u_out[1] - u_out[0]`` to :func:`fk_spectrum` as ``du``.
+
+    Raises
+    ------
+    ValueError
+        For a non-1-D ``u``, fewer than two samples, a non-increasing
+        ``u``, a last axis that does not match ``u``, ``n < 2``,
+        ``du <= 0``, or passing both ``n`` and ``du``.
+    """
+    if n is not None and du is not None:
+        raise ValueError("pass at most one of n and du")
+    s = np.asarray(signal, dtype=float)
+    u = np.asarray(u, dtype=float)
+    if u.ndim != 1 or u.size < 2:
+        raise ValueError("u must be a 1-D array with at least two samples")
+    if not np.all(np.diff(u) > 0):
+        raise ValueError("u must be strictly increasing")
+    if s.ndim < 1 or s.shape[-1] != u.size:
+        raise ValueError("the last axis of signal must match u")
+
+    if du is not None:
+        if du <= 0:
+            raise ValueError("du must be positive")
+        n = max(2, int(round((u[-1] - u[0]) / float(du))) + 1)
+    elif n is None:
+        n = int(u.size)
+    if int(n) < 2:
+        raise ValueError("n must be at least 2")
+    n = int(n)
+
+    u_out = np.linspace(u[0], u[-1], n)
+    # np.interp works 1-D at a time: fold the leading axes away, resample
+    # each row (e.g. each time sample of an (nt, nu) record), fold back.
+    leading = s.shape[:-1]
+    rows = s.reshape(-1, s.shape[-1])
+    out = np.empty((rows.shape[0], n), dtype=float)
+    for i in range(rows.shape[0]):
+        out[i] = np.interp(u_out, u, rows[i])
+    return out.reshape(leading + (n,)), u_out
 
 
 def propagation_angle(cable, source_xy):

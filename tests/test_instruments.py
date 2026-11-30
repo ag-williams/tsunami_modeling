@@ -11,6 +11,8 @@ Coverage:
   validation;
 * `fk_spectrum`: recovers (k0, f0) of a synthetic plane wave (pinning
   the sign convention), rejects non-uniform cables;
+* `resample_trace`: uniformises a staircase cable record exactly
+  (linear fields survive interpolation), parameter and validation paths;
 * the solver `on_step` hook: bit-identical to a save_every=1 history;
 * `cable_trace`, `spectrogram`, `travel_time`: shapes, tone recovery,
   analytic travel time, validation.
@@ -34,6 +36,7 @@ from tsunami.model.instruments import (
     cable_trace,
     fk_spectrum,
     propagation_angle,
+    resample_trace,
     seismic_strain_k,
     spectrogram,
     strain_from_ssh,
@@ -400,3 +403,75 @@ def test_phase5_defaults_are_quoted_constants():
     assert LAME_LAMBDA == 4.0e9 and LAME_MU == 2.0e9
     assert POISSON_RATIO == 0.23 and YOUNGS_MODULUS == 25.0e9
     assert SEGMENT_LENGTH == 38.3e3
+
+
+# ---------------------------------------------------------------------------
+# resample_trace
+# ---------------------------------------------------------------------------
+
+def test_resample_trace_uniform_passthrough():
+    """A uniform record resamples to itself (default keeps nu samples)."""
+    u = np.linspace(0.0, 100e3, 21)
+    rec = np.random.default_rng(0).normal(size=(7, 21))
+    out, u_out = resample_trace(rec, u)
+    assert out.shape == rec.shape
+    np.testing.assert_allclose(u_out, u)
+    np.testing.assert_allclose(out, rec)
+
+
+def test_resample_trace_linear_field_is_exact():
+    """A staircase (non-uniform) cable with a linear field is exact.
+
+    The oblique-cable case: alternating step sizes, uniform output grid.
+    """
+    u = np.array([0.0, 1.0, 3.0, 4.0, 8.0, 9.0, 12.0])
+    # Two "time samples" of a field linear in u (plus a constant row).
+    rec = np.vstack([2.0 * u + 1.0, np.full_like(u, 5.0)])
+    out, u_out = resample_trace(rec, u)
+    # Uniform output spanning the same interval.
+    np.testing.assert_allclose(u_out, np.linspace(0.0, 12.0, u.size))
+    assert np.allclose(np.diff(u_out), u_out[1] - u_out[0])
+    # Linear interpolation reproduces linear fields exactly.
+    np.testing.assert_allclose(out[0], 2.0 * u_out + 1.0)
+    np.testing.assert_allclose(out[1], 5.0)
+    # A resampled record is f-k ready: uniform spacing is accepted.
+    f, k, S = fk_spectrum(out.T if False else out, dt=10.0,
+                          du=u_out[1] - u_out[0])
+    assert S.shape == out.shape
+
+
+def test_resample_trace_n_and_du_parameters():
+    u = np.array([0.0, 1.0, 3.0, 4.0, 8.0, 9.0, 12.0])
+    rec = 2.0 * u + 1.0
+
+    out, u_out = resample_trace(rec, u, n=25)
+    assert out.shape == (25,) and u_out.shape == (25,)
+    np.testing.assert_allclose(u_out, np.linspace(0.0, 12.0, 25))
+    np.testing.assert_allclose(out, 2.0 * u_out + 1.0)
+
+    out, u_out = resample_trace(rec, u, du=2.0)
+    # round(12 / 2) + 1 = 7 uniform samples across the same interval.
+    assert u_out.size == 7
+    np.testing.assert_allclose(np.diff(u_out), 2.0)
+
+    # 1-D in, 1-D out; 3-D leading axes pass through.
+    rec3 = np.zeros((2, 3, u.size))
+    out3, _ = resample_trace(rec3, u, n=9)
+    assert out3.shape == (2, 3, 9)
+
+
+def test_resample_trace_validation():
+    u = np.array([0.0, 1.0, 3.0, 4.0])
+    rec = np.zeros((5, 4))
+    with pytest.raises(ValueError):
+        resample_trace(rec, u, n=3, du=1.0)          # both given
+    with pytest.raises(ValueError):
+        resample_trace(rec, u[:-1])                  # axis mismatch
+    with pytest.raises(ValueError):
+        resample_trace(rec, np.array([0.0, 2.0, 1.0, 3.0]))  # not increasing
+    with pytest.raises(ValueError):
+        resample_trace(rec, np.array([0.0]))         # too short
+    with pytest.raises(ValueError):
+        resample_trace(rec, u, n=1)                  # n < 2
+    with pytest.raises(ValueError):
+        resample_trace(rec, u, du=0.0)               # du <= 0

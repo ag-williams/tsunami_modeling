@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tsunami Propagation &amp; DAS Cable Response</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>Tsunami Propagation &amp; DAS Cable Response</h1>
+        <p class="subtitle">
+          Linear long-wave (CTCS) tsunami model with fibre-optic cable strain
+          &mdash; Python runs in your browser with Pyodide, no server.
+        </p>
+      </div>
+      <div id="status" class="status">Starting&hellip;</div>
+    </header>
+
+    <div class="app">
+      <!-- ============================ settings ============================ -->
+      <aside id="settings">
+        <section>
+          <h2>Region</h2>
+          <select id="region-select">
+            <option value="california-coast">California Coast</option>
+            <option value="cascadia-basin">Cascadia Basin</option>
+            <option value="alaskan-gulf">Alaska Gulf</option>
+          </select>
+          <p id="region-desc" class="hint"></p>
+        </section>
+
+        <section>
+          <h2>Initial tsunami height</h2>
+          <input
+            id="height-slider"
+            type="range"
+            min="0.5"
+            max="10"
+            step="0.5"
+            value="2"
+          />
+          <div class="row">
+            <span id="height-label">2.0 m</span>
+            <span class="hint">peak of the initial wavelet</span>
+          </div>
+        </section>
+
+        <section>
+          <h2>Tsunami source</h2>
+          <p class="hint">
+            Click anywhere on the map to place the source and start the
+            simulation.
+          </p>
+          <p id="source-label" class="readout">source: &mdash;</p>
+        </section>
+
+        <section>
+          <h2>Fibre-optic cable</h2>
+          <div class="row mode-row">
+            <label>
+              <input type="radio" name="map-mode" id="mode-source" checked />
+              Place source
+            </label>
+            <label>
+              <input type="radio" name="map-mode" id="mode-cable" />
+              Draw cable
+            </label>
+          </div>
+          <p class="hint">
+            With &ldquo;Draw cable&rdquo; active, drag across the map to lay a
+            straight cable (it snaps to water; land is crossed by the shortest
+            gap).
+          </p>
+          <p id="cable-info" class="readout">cable: none drawn</p>
+          <button id="cable-clear" class="secondary">Clear cable</button>
+        </section>
+
+        <section>
+          <h2>Map layer</h2>
+          <div class="row mode-row">
+            <label>
+              <input type="radio" name="map-layer" id="layer-bathymetry" checked />
+              Bathymetry
+            </label>
+            <label>
+              <input type="radio" name="map-layer" id="layer-wave" />
+              Wave height
+            </label>
+          </div>
+        </section>
+
+        <button id="run-button" class="primary">Run simulation</button>
+        <div class="progress-track"><div id="run-progress"></div></div>
+      </aside>
+
+      <!-- ============================== main ============================== -->
+      <main>
+        <div class="map-wrap">
+          <canvas id="map-canvas"></canvas>
+          <div id="map-hover" class="hover-readout"></div>
+        </div>
+
+        <div class="transport">
+          <button id="btn-restart" title="Jump to start">&#9198;</button>
+          <button id="btn-play" title="Play / pause">&#9654;</button>
+          <button id="btn-reverse" title="Reverse playback direction">
+            &#8644; Fwd
+          </button>
+          <label class="speed">
+            speed
+            <select id="speed-select">
+              <option value="0.25">0.25&times;</option>
+              <option value="0.5">0.5&times;</option>
+              <option value="1" selected>1&times;</option>
+              <option value="2">2&times;</option>
+              <option value="4">4&times;</option>
+              <option value="8">8&times;</option>
+            </select>
+          </label>
+          <input id="scrub" type="range" min="0" max="1" value="0" step="1" />
+          <span id="time-label" class="readout">t = &mdash;</span>
+        </div>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Spectrogram &mdash; strain at one cable point</h2>
+            <span id="pick-label" class="readout">select a point on the cable</span>
+          </div>
+          <canvas id="spectrogram-canvas"></canvas>
+          <input
+            id="node-slider"
+            type="range"
+            min="0"
+            max="1"
+            value="0"
+            step="1"
+            title="Cable point"
+          />
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>
+              Frequency&ndash;wavenumber spectrum &mdash; strain over the whole
+              cable
+            </h2>
+            <span id="fk-info" class="readout"></span>
+          </div>
+          <canvas id="fk-canvas"></canvas>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
