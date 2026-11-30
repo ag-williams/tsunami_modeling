@@ -18,16 +18,19 @@ browser UI.
 | `src/tsunami/model/bathymetry1d.py` | Analytic bathymetry profiles (constant depth, sloping beach) |
 | `src/tsunami/model/bathymetry2d.py` | The modelled region: smooth shelf depth, land mask, coastline |
 | `src/tsunami/model/bathymetry_raster.py` | Real bathymetry: GeoTIFF -> `Region` (land mask, windowing, smoothing) |
+| `src/tsunami/model/instruments.py` | Instrument layer: cable strain equation, f–k spectrum, spectrogram |
 | `src/tsunami/model/scenario.py` | Scenario: seismic source, absorbing layer, region run driver |
 | `tests/test_solver1d.py` | pytest: convergence order, wave speed, energy, input validation |
 | `tests/test_solver2d.py` | pytest: 2-D convergence, y-uniform reduction vs 1-D, wavefront, energy, CFL |
 | `tests/test_bathymetry2d.py` | pytest: region geometry, coastline shape, shoaling, smoothness, validation |
 | `tests/test_scenario.py` | pytest: coastline masking vs symmetric reference, energy, sponge, source |
 | `tests/test_bathymetry_raster.py` | pytest: raster loading, land mask, window/stride/smoothing, real files |
+| `tests/test_instruments.py` | pytest: cable geometry, analysis windows, strain equation, f–k, spectrogram |
 | `notebooks/01_validation_1d.ipynb` | Phase 1 validation: three benchmarks vs the analytical solutions |
 | `notebooks/02_validation_2d.ipynb` | Phase 2 validation: standing-wave GIF + convergence, circular wavefront |
 | `notebooks/03_modeled_region_2d.ipynb` | Phase 3 demo: region map, wave animation, shoaling/reflection/absorption checks |
 | `notebooks/04_california_coast.ipynb` | Phase 4 demo: tsunami GIF over real California bathymetry |
+| `notebooks/05_cable_strain_fk.ipynb` | Phase 5: cable strain, windowed f–k spectrum, point spectrogram |
 | `bathymetry_data/*.tiff` | Real elevation grids (California, Alaska, Cascadia), 1 arc-min GeoTIFF |
 | `final_project_brainstorming.md` | Project scope document |
 
@@ -178,12 +181,75 @@ The scenario API was generalised for this: `run_modeled_region` is now
 take `edges=` so regions with an interior coastline can absorb on all four
 sides.
 
+## Phase 5 — fibre-optic cable strain and DAS spectra (`notebooks/05_cable_strain_fk.ipynb`)
+
+The Phase 4 tsunami is collected by a submarine fibre-optic cable and converted
+to **longitudinal strain** with the project's instrument equation
+
+```
+eps_x = rho g dh / cosh(k h) * [ cos^2(theta) / (2 (lambda + mu))
+                                 + 2 (1 - 2 nu) / E ]
+```
+
+(`dh` = SSHA `eta`, `h` depth, `k` wavenumber, `theta` the angle between the
+wave direction and the cable axis; constants ρ = 1025 kg/m³, λ = 4 GPa,
+μ = 2 GPa, ν = 0.23, E = 25 GPa, `k = √2/σ` from the 30 km source wavelet).
+All of it lives in the generic `instruments.py`: `straight_cable`,
+`cable_segment`, `propagation_angle`, `strain_from_ssh`, `cable_trace`,
+`fk_spectrum`, `spectrogram`, `travel_time` — usable on any region and any
+cable.
+
+The cable (W→E at y = 570 km, south of the source) is sampled at **every time
+step** through a new `on_step` hook on the solver (default off; the plain code
+path stays bit-identical), so the record costs ~5 MB instead of a 2.7 GB full
+history.
+
+**Analysis window.**  The f–k spectrum is taken over a **38.3 km window** of
+the cable (`cable_segment`; start *and* width are free parameters), not the
+whole line: across 1530 km the wave speed varies 210 → 90 m/s and the crossing
+angle turns through 90°, which smears the spectrum into a wedge.  Inside a
+window the depth — and therefore `c` — is nearly constant (**0.1 %** in the
+default window at u = 650 km), so the energy collapses to a compact point.
+The record is collected once for the whole cable and any window is just a
+slice (`seg.index`) — which is exactly how the UI will let a user assess any
+38.3 km segment with no re-run.
+
+**Results** (499 nodes × 1553 samples, 9.28 s cadence; default window
+u = 651–685 km, 12 nodes):
+
+| output | result |
+|---|---|
+| cable | 1530 km across the region, depth 103–5086 m, `cos²θ` 0.00–0.95 along it |
+| strain record | peak **389 nε** — comfortably DAS-measurable |
+| window depth | 4356 m, range 36 m → c constant to **0.1 %** |
+| f–k peak ("the dot", **f on x, k on y**) | **f = 2.01 mHz** (T = 8 min), **k = +0.043 rad/km** (λᵤ ≈ 147 km) |
+| expected apparent k | `2πf cos θ / c` = 0.028 rad/km — the peak lands within the aperture |
+| spectrogram at window centre | time-localised burst at the dominant f, at the predicted 20 min |
+
+The f–k spectrum confirms the model's defining property: **no dispersion** —
+the peak sits between the straight ray `k = 2πf/c` and its `cos θ` projection
+(the dotted lines on the plot), never on a curved dispersion branch, and the
+sign of `k` says which way the dominant train runs through the window (here
+`k > 0`: the coast-reflected westward train, stronger than the direct wave).
+Why the dot looks like a band at 38.3 km: the apparent wavelength is
+`λᵤ = c/(f cos θ)` ≈ 226 km against the window's 34 km node span — **15 % of
+a wavelength**, far below the Rayleigh limit — so the band's width is the
+*aperture's point-spread* (verified: an ideal plane wave through the same 12
+nodes smears identically), while the peak *location* is the measurement
+(`k = +0.043 rad/km` vs expected 0.028, inside the aperture).  The notebook
+plots the `k`-slice at the dominant frequency for both the 38.3 km and a
+150 km window — the same peak at two widths (0.234 vs 0.069 rad/km) — and the
+150 km map (`Δk = 0.042 rad/km`, `c` still constant to 0.5 %) resolves the dot
+cleanly: wavenumber resolution scales as `2π/width`, the adjustable window's
+trade-off.  The strain record also shows the expected anisotropy: it vanishes
+where the wave crosses the cable perpendicularly (`cos²θ = 0`) and peaks where
+the wave runs along it.
+
 ## Roadmap
 
 * **Next:** the Pyodide-based web UI (settings panel, map with
-  bathymetry/wave-height toggle, cable drawing tool, playback controls), keeping
-  the modelling code unchanged in the browser.
-* **Later:** velocity/strain output for DAS spectrograms and f–k spectra; the
-  three `bathymetry_data/` regions are already loadable (Alaska, Cascadia
-  alongside California) and more datasets can be added through the same
-  `Region` + `wet` interface.
+  bathymetry/wave-height toggle, cable drawing tool, playback controls,
+  cable-point spectrogram), keeping the modelling code unchanged in the browser.
+* **Later:** DAS refinements (gauge-length averaging, cable routing around
+  land, velocity output); more real bathymetry datasets load through the same
+  `Region` + `wet` interface (Alaska and Cascadia files already do).

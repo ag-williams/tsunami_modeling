@@ -231,7 +231,8 @@ def flux_divergence2d(eta, h, dx, dy, bc=NEUMANN, wet=None):
 
 
 def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
-               n_steps=1, save_every=1, wet=None, damping=None):
+               n_steps=1, save_every=1, wet=None, damping=None,
+               on_step=None):
     """Integrate the 2-D linear long-wave equation with the CTCS scheme.
 
     Parameters
@@ -271,6 +272,16 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
         is untouched there; it must also be zero on land (it is, for
         :func:`tsunami.model.scenario.sponge_layer`).  ``None``
         (default) is the undamped, exactly energy-conserving scheme.
+    on_step : callable, optional
+        ``on_step(n, eta)`` is called with the *step number* ``n`` (from
+        0 for the initial state to ``n_steps``) and the full field at
+        that step, in addition to -- and independent of -- ``save_every``.
+        Use it to record probes (e.g. a fibre-optic cable) at every step
+        without storing the full history: extract and copy just the
+        values you need, because the step arrays must not be modified
+        and are freshly allocated every step (keeping them all would
+        cost ``n_steps`` full fields).  ``None`` (default) disables the
+        hook and is bit-identical to the plain scheme.
 
     Returns
     -------
@@ -327,6 +338,8 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
                 "damping must lie in [0, 1): it removes a fraction chi of "
                 "the last level increment, so chi >= 1 is unstable"
             )
+    if on_step is not None and not callable(on_step):
+        raise ValueError("on_step must be callable or None")
 
     # Refuse an unstable step instead of letting it blow up silently.
     c_max = np.sqrt(GRAVITY * h.max())
@@ -351,6 +364,8 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
     times = np.array([s * dt for s in save_steps])
     eta_hist = np.empty((len(save_steps),) + eta0.shape)
     eta_hist[0] = eta0
+    if on_step is not None:
+        on_step(0, eta0)
 
     # First step from the second-order Taylor expansion (supplies eta^1
     # consistently with eta_t0 for the two-level leapfrog scheme).  The
@@ -362,6 +377,8 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
         eta0 + dt * v0
         + 0.5 * dt**2 * flux_divergence2d(eta0, h, dx, dy, bc, wet=wet)
     )
+    if on_step is not None:
+        on_step(1, eta_curr)
 
     slot = 1
     if save_steps[slot] == 1:
@@ -378,6 +395,8 @@ def run_ctcs2d(h, dx, dy, dt, eta0, eta_t0=None, bc=NEUMANN,
         if damping is not None:
             eta_next -= damping * (eta_curr - eta_prev)
         eta_prev, eta_curr = eta_curr, eta_next
+        if on_step is not None:
+            on_step(n, eta_curr)
         if slot < len(save_steps) and save_steps[slot] == n:
             eta_hist[slot] = eta_curr
             slot += 1

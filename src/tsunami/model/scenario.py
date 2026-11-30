@@ -269,6 +269,7 @@ def run_region(
     cfl=DEFAULTS["cfl"],
     t_end=DEFAULTS["t_end"],
     save_every=None,
+    on_step=None,
 ):
     """Run the tsunami over a region and return the history.
 
@@ -306,6 +307,11 @@ def run_region(
         ``DEFAULTS["n_frames"]`` snapshots (enough for a smooth
         animation without storing every step); the initial and final
         states are always stored.
+    on_step : callable, optional
+        ``on_step(n, eta)`` per time step (see
+        :func:`tsunami.model.solver2d.run_ctcs2d`); use it to record
+        probes such as a fibre-optic cable without keeping the full
+        history.
 
     Returns
     -------
@@ -354,6 +360,7 @@ def run_region(
         save_every=save_every,
         wet=region.wet,
         damping=chi,
+        on_step=on_step,
     )
     return RunResult(
         times=times,
