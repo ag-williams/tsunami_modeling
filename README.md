@@ -285,9 +285,12 @@ regions).  Re-export with `pixi run python tools/export_regions.py`.
 region's CFL step (dt ≈ 10 s, ~1500 steps, a few seconds under
 Pyodide), saving ~150 wave frames for playback and sampling the cable's
 strain record at *every* step for the DAS analyses.  The source is the
-Phase 4/5 zero-mean wavelet (σ = 30 km) with absorbing edges on all
-four sides; the f–k panel shows the whole-cable spectrum (oblique
-cables are uniformised by `resample_trace` first).
+Phase 4/5 zero-mean wavelet (σ = 30 km) with absorbing layers on all
+four edges -- notebook 04's 150 km damping ramp (the 40 km `DEFAULTS`
+sponge is tuned for the 200 km modelled box and reflects far too
+strongly on regions this large; `tests/test_boundary_absorption.py`
+guards this) -- and the f–k panel shows the whole-cable spectrum
+(oblique cables are uniformised by `resample_trace` first).
 
 **Run it locally:**
 

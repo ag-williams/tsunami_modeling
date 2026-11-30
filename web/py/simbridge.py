@@ -53,6 +53,34 @@ PROGRESS_EVERY = 50        # on_step cadence for progress reports
 SPECTROGRAM_WINDOW_S = 2000.0   # STFT window [s] (notebook default)
 SPECTROGRAM_OVERLAP = 0.5       # STFT segment overlap
 
+# Absorbing-layer geometry.  NOT scenario.DEFAULTS (40 km): that default
+# is tuned for the 200 km Phase 3 modelled box and is far too narrow for
+# these 650-1500 km regions.  The damping ramp must span a good part of
+# a wavelength (~130 km for the 30 km wavelet) or waves reflect off the
+# sponge onset almost as strongly as off a wall -- measured on the
+# Cascadia export: late-time return 66% of peak at 40 km vs 1.5% at
+# 150 km.  Matches notebook 04's set-up exactly.
+SPONGE_WIDTH = 150e3       # width of the damping ramp [m]
+SPONGE_STRENGTH = 0.15     # max damping per step, in [0, 1)
+SPONGE_EDGES = ("left", "right", "bottom", "top")  # interior coastline
+
+
+def scenario_kwargs():
+    """The run_region keyword overrides used for every browser run.
+
+    Collected in one place so the tests can verify the *actual*
+    scenario configuration (see tests/test_boundary_absorption.py).
+    """
+    return {
+        "source_sigma": SOURCE_SIGMA,
+        "absorb": True,
+        "sponge_width": SPONGE_WIDTH,
+        "sponge_strength": SPONGE_STRENGTH,
+        "edges": SPONGE_EDGES,
+        "cfl": CFL,
+        "t_end": T_END,
+    }
+
 # Per-region model state: slug -> {"region", "georef"}.
 _REGIONS = {}
 # Last run's artifacts (cable record needed for the DAS views).
@@ -187,11 +215,7 @@ def run_scenario(slug, height, source_lon, source_lat,
         amplitude=float(height),
         source_x=float(source_x),
         source_y=float(source_y),
-        source_sigma=SOURCE_SIGMA,
-        absorb=True,
-        edges=("left", "right", "bottom", "top"),  # interior coastline
-        cfl=CFL,
-        t_end=T_END,
+        **scenario_kwargs(),
         save_every=save_every,
         on_step=on_step,
     )
