@@ -1,0 +1,12 @@
+name: tsunami_modeling
+channels:
+  - conda-forge
+dependencies:
+  - python >=3.11,<3.16
+  - numpy >=2.0
+  - scipy >=1.10 
+  - matplotlib >=3.7
+  - jupyterlab >=4 
+  - ipykernel
+  - pytest >=7 
+  - rasterio >=1.3 
