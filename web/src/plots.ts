@@ -12,6 +12,9 @@ export interface HeatmapData {
   yLabel: string;
   xFormat: (v: number) => string;
   yFormat: (v: number) => string;
+  /** Optional axis windows: only this part of the grid is drawn. */
+  xRange?: [number, number];
+  yRange?: [number, number];
 }
 
 const MARGIN = { left: 74, bottom: 42, top: 12, right: 76 };
@@ -68,9 +71,23 @@ export class HeatmapPlot {
     const pw = Math.max(10, w - MARGIN.left - MARGIN.right);
     const ph = Math.max(10, h - MARGIN.top - MARGIN.bottom);
 
-    // -- the heatmap, grid-resolution ImageData scaled to the plot box --
+    // -- data extents and the (optional) displayed window ---------------
     const nX = data.x.length;
     const nY = data.y.length;
+    const x0 = Math.min(data.x[0], data.x[nX - 1]);
+    const x1 = Math.max(data.x[0], data.x[nX - 1]);
+    const y0 = Math.min(data.y[0], data.y[nY - 1]);
+    const y1 = Math.max(data.y[0], data.y[nY - 1]);
+    const clamp = (range: [number, number] | undefined, lo: number, hi: number): [number, number] => {
+      if (!range) return [lo, hi];
+      const a = Math.max(lo, Math.min(range[0], range[1]));
+      const b = Math.min(hi, Math.max(range[0], range[1]));
+      return b > a ? [a, b] : [lo, hi];
+    };
+    const [xMin, xMax] = clamp(data.xRange, x0, x1);
+    const [yMin, yMax] = clamp(data.yRange, y0, y1);
+
+    // -- the heatmap, grid-resolution ImageData scaled to the plot box --
     this.offscreen.width = nX;
     this.offscreen.height = nY;
     const octx = this.offscreen.getContext("2d")!;
@@ -90,7 +107,14 @@ export class HeatmapPlot {
     }
     octx.putImageData(img, 0, 0);
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.offscreen, px, py, pw, ph);
+    // Draw just the [xMin..xMax] x [yMin..yMax] window of the grid: the
+    // source rectangle is fractional (bin edges need not align with the
+    // requested limits), so the window maps exactly onto the plot box.
+    const sx0 = ((xMin - x0) / (x1 - x0)) * nX;
+    const sx1 = ((xMax - x0) / (x1 - x0)) * nX;
+    const sy0 = ((y1 - yMax) / (y1 - y0)) * nY;
+    const sy1 = ((y1 - yMin) / (y1 - y0)) * nY;
+    ctx.drawImage(this.offscreen, sx0, sy0, sx1 - sx0, sy1 - sy0, px, py, pw, ph);
 
     // -- axes, ticks, labels -------------------------------------------
     ctx.strokeStyle = "#333";
@@ -98,11 +122,6 @@ export class HeatmapPlot {
     ctx.lineWidth = 1;
     ctx.strokeRect(px, py, pw, ph);
     ctx.font = "11px system-ui, sans-serif";
-
-    const xMin = Math.min(data.x[0], data.x[nX - 1]);
-    const xMax = Math.max(data.x[0], data.x[nX - 1]);
-    const yMin = Math.min(data.y[0], data.y[nY - 1]);
-    const yMax = Math.max(data.y[0], data.y[nY - 1]);
 
     ctx.textAlign = "center";
     ctx.textBaseline = "top";

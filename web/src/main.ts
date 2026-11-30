@@ -75,8 +75,10 @@ const spectrogramCache = new Map<number, HeatmapData>();
 
 const map = new MapView($<HTMLCanvasElement>("map-canvas"), {
   onSource: (lonLat) => {
+    // Place the source only; the run starts when the user presses
+    // "Run simulation" (spec: nothing auto-starts).
     setSource(lonLat);
-    void doRun();
+    setStatus("Source placed — press “Run simulation” to start.");
   },
   onCable: (ends) => {
     cableEndsState = ends;
@@ -180,8 +182,7 @@ async function loadRegion(slug: string): Promise<void> {
   // Sensible default source: the water cell nearest the map centre.
   setSource(defaultSource());
   await client.loadRegion(meta, elevation);
-  setStatus(`Ready — ${meta.name}`);
-  await doRun();
+  setStatus(`Ready — ${meta.name}. Press “Run simulation” to start.`);
 }
 
 function defaultSource(): [number, number] {
@@ -386,6 +387,8 @@ async function refreshSpectrogram(node: number): Promise<void> {
       yLabel: "frequency [mHz]",
       xFormat: (v) => fmtClock(v),
       yFormat: (v) => (v * 1000).toFixed(2),
+      // The tsunami band only: 0-10 mHz (the STFT spans to Nyquist).
+      yRange: [0, 0.01],
     };
     spectrogramCache.set(node, data);
     if (pickNode === node) spectrogramPlot.draw(data);
@@ -408,6 +411,9 @@ async function refreshFk(): Promise<void> {
       yLabel: "wavenumber k [rad/km]",
       xFormat: (v) => (v * 1000).toFixed(2),
       yFormat: (v) => (v * 1000).toFixed(3),
+      // Zoom onto the tsunami lobe: ±5 mHz and ±0.5 rad/km.
+      xRange: [-0.005, 0.005],
+      yRange: [-5e-4, 5e-4],
     });
     fkInfo.textContent =
       `whole cable · ${fmtKm(msg.length)} aperture · ` +
