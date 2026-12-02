@@ -4,13 +4,19 @@
 
 import "./styles.css";
 
+import { SPEED_LUT, TEMPO_LUT } from "./cmocean_luts";
 import { HeatmapPlot, type HeatmapData } from "./plots";
 import { MapView } from "./map";
 import type { CableGeom, RegionMeta, RunResultMsg } from "./protocol";
 import { SimClient } from "./simclient";
 
-// Frames per second of playback at 1x (the 4 h run then takes ~19 s).
+// Frames per second of playback at 1x (the 5 h run then takes ~24 s).
 const BASE_FPS = 8;
+
+// The wave layer's colour scale, as a fraction of the initial tsunami
+// height: 0.7 keeps the wave visible as it spreads over large distances
+// (the leading crest saturates at the scale's extremes).
+const WAVE_COLOR_FRACTION = 0.7;
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -106,11 +112,15 @@ const map = new MapView($<HTMLCanvasElement>("map-canvas"), {
 
 const spectrogramPlot = new HeatmapPlot(
   $<HTMLCanvasElement>("spectrogram-canvas"),
+  SPEED_LUT, // cmocean cm.speed
 );
 spectrogramPlot.setPlaceholder(
   "Draw a cable, run the simulation, then click a point on the cable",
 );
-const fkPlot = new HeatmapPlot($<HTMLCanvasElement>("fk-canvas"));
+const fkPlot = new HeatmapPlot(
+  $<HTMLCanvasElement>("fk-canvas"),
+  TEMPO_LUT, // cmocean cm.tempo
+);
 fkPlot.setPlaceholder(
   "Draw a cable and run the simulation to see its f–k spectrum",
 );
@@ -270,7 +280,11 @@ async function doRun(): Promise<void> {
     setTimeout(() => setProgress(0), 400);
 
     cableGeom = run.cable;
-    map.setRun(run.frames, run.shape, run.waveMax);
+    map.setRun(
+      run.frames,
+      run.shape,
+      WAVE_COLOR_FRACTION * parseFloat(heightSlider.value),
+    );
     map.setCableEnds(cableEndsState);
     map.setCableGeom(cableGeom);
     map.setLayer("wave");
@@ -384,6 +398,7 @@ function clearDasiPlots(): void {
   pickLabel.textContent = "select a point on the cable";
   fkInfo.textContent = "";
   configureFkControls(false);
+  map.setFkWindow(null);
   spectrogramPlot.setPlaceholder(
     "Draw a cable, run the simulation, then click a point on the cable",
   );
@@ -474,9 +489,26 @@ async function refreshSpectrogram(node: number): Promise<void> {
 }
 
 async function refreshFk(): Promise<void> {
+  const win = fkWindow();
+  // Highlight the analysed stretch on the map (whole cable by default).
+  if (cableGeom) {
+    map.setFkWindow(win ?? { u0: 0, length: cableGeom.u[cableGeom.n - 1] });
+  }
   try {
-    const win = fkWindow();
     const msg = await client.fk(win);
+    // The tsunami lobe: f = 0..5 mHz (the negative half of a real
+    // record is its conjugate mirror) and ±0.5 rad/km.
+    const fMax = 0.005;
+    // Expected f-k locus k = slope * f through the origin: the direct
+    // wave runs at c / cos(theta) along the cable, and fk_spectrum puts
+    // a wave toward increasing u at k < 0 for f > 0.
+    const slope = msg.slope;
+    const direction = msg.mixedSign
+      ? "window straddles the wave-crossing point — both travel " +
+        "directions, ridge near k = 0"
+      : msg.cosTheta > 0
+        ? "wave runs toward the u = L end (ridge at k < 0)"
+        : "wave runs toward the u = 0 end (ridge at k > 0)";
     fkPlot.draw({
       x: msg.f,
       y: msg.k,
@@ -485,16 +517,22 @@ async function refreshFk(): Promise<void> {
       yLabel: "wavenumber k [rad/km]",
       xFormat: (v) => (v * 1000).toFixed(2),
       yFormat: (v) => (v * 1000).toFixed(3),
-      // Zoom onto the tsunami lobe: ±5 mHz and ±0.5 rad/km.
-      xRange: [-0.005, 0.005],
+      xRange: [0, fMax],
       yRange: [-5e-4, 5e-4],
+      line: { x: [0, fMax], y: [0, slope * fMax] },
+      notes: [
+        { text: "+k → toward u = 0", corner: "tl" },
+        { text: "−k → toward u = L", corner: "bl" },
+      ],
     });
     const where = win
       ? `u = ${fmtKm(msg.u0)}–${fmtKm(msg.u0 + msg.length)}`
       : "whole cable";
     fkInfo.textContent =
       `${where} · ${fmtKm(msg.length)} aperture · ` +
-      `Δk = ${((2 * Math.PI / msg.length) * 1000).toFixed(3)} rad/km`;
+      `Δk = ${((2 * Math.PI / msg.length) * 1000).toFixed(3)} rad/km · ` +
+      `${direction} · expected slope ` +
+      `${slope >= 0 ? "+" : ""}${slope.toFixed(3)} rad/km per mHz`;
   } catch (err) {
     console.error(err);
     fkPlot.setPlaceholder(

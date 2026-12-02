@@ -8,6 +8,8 @@ version = "0.1.0"
 [tasks]
 test = "pytest -q"
 notebook = "jupyter lab notebooks"
+
+[feature.web.tasks]
 web-dev = { cmd = "npm run dev", cwd = "web" }
 web-build = { cmd = "npm run build", cwd = "web" }
 
@@ -19,6 +21,7 @@ matplotlib = ">=3.11.2,<4"
 scipy = "*"
 pytest = "*"
 rasterio = ">=1.5.2,<2"
+cmocean = ">=4.0.3,<5"
 
 # The browser app (web/) is plain TypeScript built with Vite; Node is
 # provided here so `pixi run web-dev` / `web-build` work without a global

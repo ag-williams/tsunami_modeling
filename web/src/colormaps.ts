@@ -69,7 +69,8 @@ export const WAVE_LUT: Lut = makeLut([
   [1.0, "#b2182b"],
 ]);
 
-/** Normalised power for the spectrogram / f-k heatmaps (viridis-like). */
+/** Default heatmap power scale (viridis-like); the DAS views use the
+ *  cmocean tables in web/src/cmocean_luts.ts (cm.speed / cm.tempo). */
 export const POWER_LUT: Lut = makeLut([
   [0.0, "#440154"],
   [0.25, "#3b528b"],

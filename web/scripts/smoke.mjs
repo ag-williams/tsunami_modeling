@@ -195,5 +195,21 @@ assert(
   Math.abs(Math.max(...fk.power) - 1) < 1e-9,
   "f-k power is normalised to 1",
 );
+assert(typeof fk.mixed_sign === "boolean", "f-k mixed_sign flag");
+assert(
+  Number.isFinite(fk.slope) && Number.isFinite(fk.cos_theta) && fk.c_mean > 0,
+  `f-k direction metadata (slope ${fk.slope}, cos ${fk.cos_theta})`,
+);
+
+// Windowed analysis: same machinery via cable_segment + direction info.
+const uMax = Number(cable.u[cable.n - 1]);
+const winProxy = bridge.get_fk(uMax * 0.1, uMax * 0.5);
+const win = winProxy.toJs({
+  dict_converter: Object.fromEntries,
+  create_pyproxies: false,
+});
+winProxy.destroy();
+assert(win.u0 > 0 && win.length > 0, `f-k window geometry (${win.u0} + ${win.length})`);
+assert(Number.isFinite(win.slope), "f-k windowed direction metadata");
 
 console.log("SMOKE OK");

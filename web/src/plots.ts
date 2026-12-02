@@ -1,8 +1,9 @@
 // Heatmap canvas for the two DAS views: the cable-point spectrogram
 // and the cable-wide f-k spectrum.  Values are normalised power in
-// [0, 1] (P/P_max) and are drawn with the viridis-like POWER_LUT.
+// [0, 1] (P/P_max) and are drawn with a cmocean LUT (cm.speed for the
+// spectrogram, cm.tempo for the f-k view; see web/src/cmocean_luts.ts).
 
-import { lutColor, POWER_LUT } from "./colormaps";
+import { lutColor, POWER_LUT, type Lut } from "./colormaps";
 
 export interface HeatmapData {
   x: Float64Array; // (nX,) monotonic
@@ -15,6 +16,10 @@ export interface HeatmapData {
   /** Optional axis windows: only this part of the grid is drawn. */
   xRange?: [number, number];
   yRange?: [number, number];
+  /** Optional guide polyline in data coordinates (drawn dashed). */
+  line?: { x: number[]; y: number[] };
+  /** Optional short notes drawn inside the plot, one per corner. */
+  notes?: { text: string; corner: "tl" | "tr" | "bl" | "br" }[];
 }
 
 const MARGIN = { left: 74, bottom: 42, top: 12, right: 76 };
@@ -26,7 +31,7 @@ export class HeatmapPlot {
   private data: HeatmapData | null = null;
   private placeholder = "No data yet";
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, private lut: Lut = POWER_LUT) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d")!;
     new ResizeObserver(() => this.redraw()).observe(canvas);
@@ -97,7 +102,7 @@ export class HeatmapPlot {
       const j = nY - 1 - row;
       for (let i = 0; i < nX; i++) {
         const t = Math.max(0, Math.min(1, data.values[j * nX + i]));
-        const rgb = lutColor(POWER_LUT, t);
+        const rgb = lutColor(this.lut, t);
         const p = (row * nX + i) * 4;
         img.data[p] = rgb[0];
         img.data[p + 1] = rgb[1];
@@ -153,12 +158,60 @@ export class HeatmapPlot {
     ctx.fillText(data.yLabel, 0, 0);
     ctx.restore();
 
+    // -- optional guide polyline (e.g. the expected f-k locus) ----------
+    if (data.line && data.line.x.length > 1) {
+      const toPx = (v: number): number =>
+        px + ((v - xMin) / (xMax - xMin)) * pw;
+      const toPy = (v: number): number =>
+        py + ph - ((v - yMin) / (yMax - yMin)) * ph;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(px, py, pw, ph);
+      ctx.clip();
+      for (const [style, width] of [
+        ["rgba(0,0,0,0.45)", 3.5],
+        ["rgba(255,255,255,0.95)", 1.5],
+      ] as const) {
+        ctx.beginPath();
+        ctx.moveTo(toPx(data.line.x[0]), toPy(data.line.y[0]));
+        for (let i = 1; i < data.line.x.length; i++) {
+          ctx.lineTo(toPx(data.line.x[i]), toPy(data.line.y[i]));
+        }
+        ctx.strokeStyle = style;
+        ctx.lineWidth = width;
+        ctx.setLineDash([7, 5]);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // -- optional corner notes (e.g. the k-sign direction convention) ---
+    if (data.notes) {
+      ctx.font = "11px system-ui, sans-serif";
+      for (const note of data.notes) {
+        const w = ctx.measureText(note.text).width;
+        const pad = 3;
+        const top = note.corner === "tl" || note.corner === "tr";
+        const left = note.corner === "tl" || note.corner === "bl";
+        const nx = left ? px + 6 : px + pw - 6 - w - 2 * pad;
+        const ny = top ? py + 6 : py + ph - 6;
+        ctx.fillStyle = "rgba(255,255,255,0.78)";
+        ctx.fillRect(nx - pad, top ? ny - pad : ny - 13 - pad,
+          w + 2 * pad, 13 + 2 * pad);
+        ctx.fillStyle = "#222";
+        ctx.textAlign = "left";
+        ctx.textBaseline = top ? "top" : "bottom";
+        ctx.fillText(note.text, nx, ny);
+      }
+    }
+
     // -- normalised-power colour bar ------------------------------------
     const barX = px + pw + 18;
     const barW = 12;
     for (let sy = 0; sy < ph; sy++) {
       const t = 1 - sy / ph;
-      const rgb = lutColor(POWER_LUT, t);
+      const rgb = lutColor(this.lut, t);
       ctx.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
       ctx.fillRect(barX, py + sy, barW, 1);
     }

@@ -28,6 +28,7 @@ import numpy as np
 
 from tsunami.model.geodata import region_from_arrays
 from tsunami.model.instruments import (
+    GRAVITY,
     cable_segment,
     fk_spectrum,
     propagation_angle,
@@ -47,7 +48,8 @@ from tsunami.model.solver2d import cfl_dt2d
 # ---------------------------------------------------------------------------
 SOURCE_SIGMA = 30e3        # source wavelet radius [m] (notebook default)
 CFL = 0.9                  # CFL safety factor -> dt = cfl * dx dy limit
-T_END = 4 * 3600.0         # simulated duration [s]
+T_END = 5 * 3600.0         # simulated duration [s] (the notebooks'
+                           # Phase 4/5 set-ups run 4 h; the UI runs 5 h)
 TARGET_FRAMES = 150        # saved wave frames for playback
 PROGRESS_EVERY = 50        # on_step cadence for progress reports
 SPECTROGRAM_WINDOW_S = 2000.0   # STFT window [s] (notebook default)
@@ -187,6 +189,8 @@ def run_scenario(slug, height, source_lon, source_lat,
     georef = _REGIONS[slug]["georef"]
 
     source_x, source_y = georef.to_xy(float(source_lon), float(source_lat))
+    # Needed by get_fk (expected f-k locus: direction radial from source).
+    _RUN["source_xy"] = (float(source_x), float(source_y))
 
     # -- the fibre-optic cable (optional) --------------------------------
     cable = None
@@ -309,7 +313,14 @@ def get_fk(u0=None, length=None):
     transform assumes uniform samples.
 
     Returns flat ``f`` (Hz), ``k`` (rad/m), ``power`` (shape [n_f, n_k],
-    normalised to P/P_max), and the realised window geometry.
+    normalised to P/P_max), the realised window geometry, and the
+    window's *direction* metadata for the expected f-k locus
+    ``k = slope * f``: ``slope`` [rad/m per Hz] = ``-2 pi cos(theta) / c``
+    for the window-mean wave direction angle and depth, ``cos_theta``
+    the mean of ``cos(theta)``, and ``mixed_sign`` when the direct wave
+    runs opposite ways at the two ends of the window (the window
+    straddles the point where the wave crosses the cable perpendicular,
+    so the ridges of both directions overlap near ``k = 0``).
     """
     _require_cable()
     cable = _RUN["cable"]
@@ -321,10 +332,12 @@ def get_fk(u0=None, length=None):
         record = strain[:, seg.index]
         u = seg.u
         u0_out, length_out = float(seg.u[0]), float(seg.u[-1] - seg.u[0])
+        nodes = np.asarray(seg.index)
     elif u0 is None and length is None:
         record = strain
         u = cable.u
         u0_out, length_out = 0.0, float(cable.u[-1])
+        nodes = None
     else:
         raise ValueError("pass both u0 and length, or neither")
 
@@ -336,6 +349,19 @@ def get_fk(u0=None, length=None):
     # The UI draws f on x and k on y (the notebook's convention), with
     # values row-major in (k, f): return power transposed to [n_k, n_f].
     power_kf = np.ascontiguousarray(power.T)
+
+    # -- expected f-k locus for the analysed window ----------------------
+    # The direct wave radiates from the source; its along-cable speed is
+    # c / cos(theta), and in fk_spectrum's convention a wave towards
+    # increasing u peaks at k < 0 (f > 0), hence slope = -2 pi cos(theta) / c.
+    theta = propagation_angle(cable, _RUN["source_xy"])
+    cos_t = np.cos(theta if nodes is None else theta[nodes])
+    h_win = cable.h if nodes is None else cable.h[nodes]
+    c_mean = float(np.sqrt(GRAVITY * float(np.mean(h_win))))
+    cos_mean = float(np.mean(cos_t))
+    slope = -2.0 * np.pi * cos_mean / c_mean
+    mixed_sign = bool(np.any(cos_t > 0) and np.any(cos_t < 0))
+
     return {
         "f": _flat(f),
         "k": _flat(k),
@@ -343,4 +369,8 @@ def get_fk(u0=None, length=None):
         "shape": [int(power_kf.shape[0]), int(power_kf.shape[1])],
         "u0": u0_out,
         "length": length_out,
+        "cos_theta": cos_mean,
+        "c_mean": c_mean,
+        "slope": slope,
+        "mixed_sign": mixed_sign,
     }

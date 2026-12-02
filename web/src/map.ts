@@ -49,12 +49,15 @@ export class MapView {
   private frames: Float32Array | null = null;
   private frameShape: [number, number, number] | null = null;
   private frameIndex = 0;
-  private waveMax = 1;
+  /** Colour scale of the wave layer [m]; |eta| >= waveScale saturates. */
+  private waveScale = 1;
 
   private source: [number, number] | null = null;
   private cableEnds: [[number, number], [number, number]] | null = null;
   private cableGeom: CableGeom | null = null;
   private pickNode: number | null = null;
+  /** Cable stretch [m] currently analysed by the f-k view, if any. */
+  private fkWindow: { u0: number; length: number } | null = null;
 
   private dragFrom: { px: number; py: number; lonLat: [number, number] } | null =
     null;
@@ -100,6 +103,7 @@ export class MapView {
     this.cableEnds = null;
     this.cableGeom = null;
     this.pickNode = null;
+    this.fkWindow = null;
     this.image = null;
     this.bathyLutCache = bathyLut(meta.z_min, meta.z_max);
     this.render();
@@ -119,11 +123,11 @@ export class MapView {
   setRun(
     frames: Float32Array,
     shape: [number, number, number],
-    waveMax: number,
+    waveScale: number,
   ): void {
     this.frames = frames;
     this.frameShape = shape;
-    this.waveMax = waveMax > 0 ? waveMax : 1;
+    this.waveScale = waveScale > 0 ? waveScale : 1;
     this.frameIndex = 0;
     this.image = null; // wave images rebuild per frame
     this.render();
@@ -156,6 +160,12 @@ export class MapView {
 
   setPickNode(node: number | null): void {
     this.pickNode = node;
+    this.render();
+  }
+
+  /** Cable stretch [m] the f-k view analyses (highlighted on the map). */
+  setFkWindow(win: { u0: number; length: number } | null): void {
+    this.fkWindow = win;
     this.render();
   }
 
@@ -240,7 +250,7 @@ export class MapView {
         let rgb: [number, number, number];
         if (wave) {
           if (wet[g]) {
-            const t = 0.5 + 0.5 * this.frames![frameOffset + g] / this.waveMax;
+            const t = 0.5 + 0.5 * this.frames![frameOffset + g] / this.waveScale;
             rgb = lutColor(lut, Math.max(0, Math.min(1, t)));
           } else {
             rgb = LAND_RGB;
@@ -351,8 +361,8 @@ export class MapView {
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     if (this.layer === "wave" && this.frames) {
-      ctx.fillText(`+${this.waveMax.toFixed(2)} m`, barX + barW + 5, r.y + 6);
-      ctx.fillText(`-${this.waveMax.toFixed(2)} m`, barX + barW + 5, r.y + r.h - 6);
+      ctx.fillText(`+${this.waveScale.toFixed(2)} m`, barX + barW + 5, r.y + 6);
+      ctx.fillText(`-${this.waveScale.toFixed(2)} m`, barX + barW + 5, r.y + r.h - 6);
       ctx.fillText("η", barX + barW + 5, r.y + r.h / 2);
     } else {
       ctx.fillText(`${Math.round(meta.z_max)} m`, barX + barW + 5, r.y + 6);
@@ -374,6 +384,31 @@ export class MapView {
         else ctx.lineTo(p.x, p.y);
       }
       ctx.stroke();
+      // The stretch the f-k view analyses, as a contrasting overlay.
+      if (this.fkWindow) {
+        const { u0, length } = this.fkWindow;
+        ctx.strokeStyle = "#ff3b30";
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < this.cableGeom.n; i++) {
+          const u = this.cableGeom.u[i];
+          if (u < u0 - 1e-6 || u > u0 + length + 1e-6) {
+            started = false;
+            continue;
+          }
+          const p = this.geoToPixel(
+            this.cableGeom.lon[i],
+            this.cableGeom.lat[i],
+          );
+          if (started) ctx.lineTo(p.x, p.y);
+          else {
+            ctx.moveTo(p.x, p.y);
+            started = true;
+          }
+        }
+        ctx.stroke();
+      }
       for (const i of [0, this.cableGeom.n - 1]) {
         const p = this.geoToPixel(this.cableGeom.lon[i], this.cableGeom.lat[i]);
         ctx.fillStyle = "#ffd23f";

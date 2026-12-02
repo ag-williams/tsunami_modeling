@@ -62,6 +62,14 @@ export interface FkMsg {
   shape: [number, number]; // [nK, nF] = rows (k) x cols (f)
   u0: number;
   length: number;
+  /** Window-mean cos(theta): sign = travel direction along the cable. */
+  cosTheta: number;
+  /** Mean shallow-water speed in the window [m/s]. */
+  cMean: number;
+  /** Expected f-k locus k = slope * f [rad/m per Hz] (signed). */
+  slope: number;
+  /** Window straddles the wave-crossing point: both directions present. */
+  mixedSign: boolean;
 }
 
 export interface RegionInfoMsg {

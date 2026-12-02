@@ -178,6 +178,10 @@ function fk(req: Extract<WorkerRequest, { type: "fk" }>): FkMsg {
     shape: js.shape,
     u0: Number(js.u0),
     length: Number(js.length),
+    cosTheta: Number(js.cos_theta),
+    cMean: Number(js.c_mean),
+    slope: Number(js.slope),
+    mixedSign: Boolean(js.mixed_sign),
   };
 }
 
