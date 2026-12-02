@@ -176,6 +176,54 @@
             </div>
           </section>
         </div>
+
+        <div class="das-row">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Coastal warning — cable prediction</h2>
+              <span id="warning-info" class="readout"></span>
+            </div>
+            <div class="warning-grid">
+              <div>
+                <span class="k">predicted landfall</span>
+                <span id="warn-landfall" class="v">—</span>
+              </div>
+              <div>
+                <span class="k">warning time</span>
+                <span id="warn-remaining" class="v">—</span>
+              </div>
+              <div>
+                <span class="k">uncertainty across nodes</span>
+                <span id="warn-spread" class="v">—</span>
+              </div>
+              <div>
+                <span class="k">earliest node</span>
+                <span id="warn-node" class="v">—</span>
+              </div>
+              <div>
+                <span class="k">actual landfall (truth)</span>
+                <span id="warn-true" class="v">—</span>
+              </div>
+              <div>
+                <span class="k">prediction error</span>
+                <span id="warn-error" class="v">—</span>
+              </div>
+            </div>
+            <p class="hint">
+              Prediction uses only the cable strain record and the
+              depth-derived time-to-coast map; the coastal output is used
+              afterwards to score it, never to make it.
+            </p>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Prediction error per cable node</h2>
+              <span id="error-info" class="readout"></span>
+            </div>
+            <canvas id="error-canvas"></canvas>
+          </section>
+        </div>
       </main>
     </div>
 

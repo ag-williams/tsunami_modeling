@@ -232,6 +232,204 @@ export class HeatmapPlot {
   }
 }
 
+export interface LineSeries {
+  /** (n,) values aligned with the shared x; NaN draws a gap. */
+  y: Float64Array;
+  label: string;
+  color: string;
+}
+
+export interface LineData {
+  /** (n,) shared, monotonic x. */
+  x: Float64Array;
+  series: LineSeries[];
+  xLabel: string;
+  yLabel: string;
+  xFormat: (v: number) => string;
+  yFormat: (v: number) => string;
+  /** Draw a dashed zero reference line (e.g. for signed errors). */
+  zeroLine?: boolean;
+}
+
+/** Small multi-series line chart (e.g. per-node prediction error). */
+export class LinePlot {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private data: LineData | null = null;
+  private placeholder = "No data yet";
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d")!;
+    new ResizeObserver(() => this.redraw()).observe(canvas);
+  }
+
+  setPlaceholder(text: string): void {
+    this.placeholder = text;
+    this.redraw();
+  }
+
+  draw(data: LineData): void {
+    this.data = data;
+    this.redraw();
+  }
+
+  private redraw(): void {
+    const canvas = this.canvas;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    if (w === 0 || h === 0) return;
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    const ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const data = this.data;
+    if (!data) {
+      ctx.fillStyle = "#888";
+      ctx.font = "13px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(this.placeholder, w / 2, h / 2);
+      return;
+    }
+
+    const px = MARGIN.left;
+    const py = MARGIN.top;
+    const pw = Math.max(10, w - MARGIN.left - MARGIN.right);
+    const ph = Math.max(10, h - MARGIN.top - MARGIN.bottom);
+
+    // -- extents (ignore NaN gaps) -------------------------------------
+    const finite = (v: number): boolean => Number.isFinite(v);
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (const v of data.x) {
+      if (finite(v)) {
+        x0 = Math.min(x0, v);
+        x1 = Math.max(x1, v);
+      }
+    }
+    for (const s of data.series) {
+      for (const v of s.y) {
+        if (finite(v)) {
+          y0 = Math.min(y0, v);
+          y1 = Math.max(y1, v);
+        }
+      }
+    }
+    if (data.zeroLine) {
+      y0 = Math.min(y0, 0);
+      y1 = Math.max(y1, 0);
+    }
+    if (!(x1 > x0)) {
+      x0 = 0;
+      x1 = 1;
+    }
+    if (!(y1 > y0)) {
+      y0 -= 1;
+      y1 += 1;
+    }
+    const pad = 0.06 * (y1 - y0);
+    y0 -= pad;
+    y1 += pad;
+
+    const toPx = (v: number): number => px + ((v - x0) / (x1 - x0)) * pw;
+    const toPy = (v: number): number =>
+      py + ph - ((v - y0) / (y1 - y0)) * ph;
+
+    // -- axes, ticks ---------------------------------------------------
+    ctx.strokeStyle = "#333";
+    ctx.fillStyle = "#333";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(px, py, pw, ph);
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (const v of niceTicks(x0, x1, 5)) {
+      const x = toPx(v);
+      ctx.beginPath();
+      ctx.moveTo(x, py + ph);
+      ctx.lineTo(x, py + ph + 4);
+      ctx.stroke();
+      ctx.fillText(data.xFormat(v), x, py + ph + 8);
+    }
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (const v of niceTicks(y0, y1, 4)) {
+      const y = toPy(v);
+      ctx.beginPath();
+      ctx.moveTo(px - 4, y);
+      ctx.lineTo(px, y);
+      ctx.stroke();
+      ctx.fillText(data.yFormat(v), px - 8, y);
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.font = "12px system-ui, sans-serif";
+    ctx.fillText(data.xLabel, px + pw / 2, h - 2);
+    ctx.save();
+    ctx.translate(12, py + ph / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(data.yLabel, 0, 0);
+    ctx.restore();
+
+    // -- zero reference -------------------------------------------------
+    if (data.zeroLine && y0 < 0 && y1 > 0) {
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = "rgba(0,0,0,0.45)";
+      const y = toPy(0);
+      ctx.beginPath();
+      ctx.moveTo(px, y);
+      ctx.lineTo(px + pw, y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // -- series ---------------------------------------------------------
+    for (const s of data.series) {
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      let drawing = false;
+      for (let i = 0; i < data.x.length; i++) {
+        const v = s.y[i];
+        if (!finite(v) || !finite(data.x[i])) {
+          drawing = false;
+          continue;
+        }
+        const x = toPx(data.x[i]);
+        const y = toPy(v);
+        if (drawing) ctx.lineTo(x, y);
+        else {
+          ctx.moveTo(x, y);
+          drawing = true;
+        }
+      }
+      ctx.stroke();
+    }
+
+    // -- legend ---------------------------------------------------------
+    ctx.font = "11px system-ui, sans-serif";
+    let ly = py + 8;
+    for (const s of data.series) {
+      ctx.fillStyle = s.color;
+      ctx.fillRect(px + 8, ly - 4, 14, 3);
+      ctx.fillStyle = "#222";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(s.label, px + 27, ly - 8);
+      ly += 16;
+    }
+  }
+}
+
 function niceTicks(lo: number, hi: number, n: number): number[] {
   const span = hi - lo;
   if (!(span > 0)) return [lo];

@@ -237,6 +237,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/rasterio-1.5.2-py315h347a5c4_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/rpds-py-2026.9.1-py315hbde48c7_0.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/scikit-fmm-2025.6.23-np2py315h15a961a_3.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/scipy-1.18.1-py315h24941e9_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/snappy-1.3.1-h71c68b4_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/sqlite-3.54.1-h3ecfe53_1.conda
@@ -489,6 +490,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/rasterio-1.5.2-py315h347a5c4_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/readline-8.3-h8b90a29_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/rpds-py-2026.9.1-py315hc3dac8f_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/scikit-fmm-2025.6.23-np2py315h15a961a_3.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/scipy-1.18.1-py315h24941e9_4.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/snappy-1.3.1-h71c68b4_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/sqlite-3.54.1-h3ecfe53_1.conda
@@ -4295,6 +4297,22 @@ packages:
   run_exports: {}
   size: 282740
   timestamp: 1795793712637
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/scikit-fmm-2025.6.23-np2py315h15a961a_3.conda
+  sha256: 1ebb0412e96170d74f8b617835d10d0022415a9379fcc7810db65ba710014e60
+  md5: dc2ac8d4633bc1280c0f0385929e3270
+  depends:
+  - python
+  - __osx >=11.0
+  - libcxx >=21
+  - python_abi 3.15.* *_cp315
+  - numpy >=1.25,<3
+  license: BSD-3-Clause
+  license_family: BSD
+  purls:
+  - pkg:pypi/scikit-fmm?source=compressed-mapping
+  run_exports: {}
+  size: 81953
+  timestamp: 1789759918326
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/scipy-1.18.1-py315h24941e9_4.conda
   sha256: eedbfc8e679636683c4e15cf59345e5a1b278b96e1adc7fb8a3c143dd5cd983d
   md5: 8c65c518572a07e0490d88dbe3ac460f

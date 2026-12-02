@@ -22,6 +22,10 @@ scipy = "*"
 pytest = "*"
 rasterio = ">=1.5.2,<2"
 cmocean = ">=4.0.3,<5"
+# Test-only oracle for the eikonal solver in tsunami.model.forecast
+# (the browser runs the built-in NumPy fast marching; Pyodide has no
+# scikit-fmm build).
+scikit-fmm = ">=2025.6.23,<2026"
 
 # The browser app (web/) is plain TypeScript built with Vite; Node is
 # provided here so `pixi run web-dev` / `web-build` work without a global

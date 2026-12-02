@@ -5,7 +5,7 @@
 import "./styles.css";
 
 import { SPEED_LUT, TEMPO_LUT } from "./cmocean_luts";
-import { HeatmapPlot, type HeatmapData } from "./plots";
+import { HeatmapPlot, LinePlot, type HeatmapData } from "./plots";
 import { MapView } from "./map";
 import type { CableGeom, RegionMeta, RunResultMsg } from "./protocol";
 import { SimClient } from "./simclient";
@@ -44,6 +44,14 @@ const fkLength = $<HTMLInputElement>("fk-length");
 const fkStartLabel = $("fk-start-label");
 const fkLengthLabel = $("fk-length-label");
 const fkWhole = $<HTMLButtonElement>("fk-whole");
+const warningInfo = $("warning-info");
+const warnLandfall = $("warn-landfall");
+const warnRemaining = $("warn-remaining");
+const warnSpread = $("warn-spread");
+const warnNode = $("warn-node");
+const warnTrue = $("warn-true");
+const warnError = $("warn-error");
+const errorInfo = $("error-info");
 
 function setStatus(text: string, cls = ""): void {
   statusEl.textContent = text;
@@ -123,6 +131,10 @@ const fkPlot = new HeatmapPlot(
 );
 fkPlot.setPlaceholder(
   "Draw a cable and run the simulation to see its f–k spectrum",
+);
+const errorPlot = new LinePlot($<HTMLCanvasElement>("error-canvas"));
+errorPlot.setPlaceholder(
+  "Draw a cable and run the simulation to see the per-node prediction error",
 );
 
 // ---------------------------------------------------------------------------
@@ -308,6 +320,7 @@ async function doRun(): Promise<void> {
       cableInfo.textContent = "cable: none drawn";
       clearDasiPlots();
     }
+    updateWarning();
 
     frame = 0;
     frameAccum = 0;
@@ -380,6 +393,7 @@ function renderFrame(): void {
     `simulated time: ${fmtDuration(run.times[frame])} — of ` +
     `${fmtDuration(run.times[run.shape[0] - 1])}` +
     ` · frame ${frame + 1}/${run.shape[0]}`;
+  updateWarningRemaining();
 }
 
 function updatePlayButton(): void {
@@ -399,12 +413,107 @@ function clearDasiPlots(): void {
   fkInfo.textContent = "";
   configureFkControls(false);
   map.setFkWindow(null);
+  updateWarning();
   spectrogramPlot.setPlaceholder(
     "Draw a cable, run the simulation, then click a point on the cable",
   );
   fkPlot.setPlaceholder(
     "Draw a cable and run the simulation to see its f–k spectrum",
   );
+}
+
+// ---------------------------------------------------------------------------
+// Coastal warning: landfall predicted from the cable record + depth only
+// ---------------------------------------------------------------------------
+
+/** Fill (or clear) the warning panel and the per-node error plot. */
+function updateWarning(): void {
+  const w = run?.warning ?? null;
+  const v = run?.validation ?? null;
+  const empty = !run || !w || !cableGeom;
+  if (empty) {
+    for (const el of [
+      warnLandfall,
+      warnRemaining,
+      warnSpread,
+      warnNode,
+      warnTrue,
+      warnError,
+    ]) {
+      el.textContent = "—";
+    }
+    warningInfo.textContent = "";
+    errorInfo.textContent = "";
+    errorPlot.setPlaceholder(
+      "Draw a cable and run the simulation to see the per-node prediction error",
+    );
+    return;
+  }
+  const c = cableGeom!;
+  const finite = (x: number): boolean => Number.isFinite(x);
+
+  warningInfo.textContent =
+    `${w!.nValid}/${w!.nNodes} nodes with a usable pick`;
+  warnLandfall.textContent = finite(w!.earliest)
+    ? `t = ${fmtClock(w!.earliest)}`
+    : "no usable node picks";
+  warnSpread.textContent =
+    finite(w!.spreadStd) && w!.nValid > 1
+      ? `± ${fmtMinutes(w!.spreadStd)} (range ${fmtMinutes(w!.spreadRange)})`
+      : "—";
+  warnNode.textContent = w!.node >= 0
+    ? `u = ${fmtKm(c.u[w!.node])} · depth ${fmtKm(c.h[w!.node])}`
+    : "—";
+  warnTrue.textContent = v && finite(v.tTrueLandfall)
+    ? `t = ${fmtClock(v.tTrueLandfall)}`
+    : "—";
+  warnError.textContent =
+    v && finite(v.tTrueLandfall) && finite(w!.earliest)
+      ? fmtSignedDuration(w!.earliest - v.tTrueLandfall)
+      : "—";
+  updateWarningRemaining();
+
+  if (v) {
+    const km = Float64Array.from(c.u, (u) => u / 1000);
+    const toMin = (s: Float64Array): Float64Array =>
+      Float64Array.from(s, (x) => x / 60);
+    errorPlot.draw({
+      x: km,
+      series: [
+        {
+          y: toMin(v.errorTarget),
+          label: "vs arrival at node's nearest shore point",
+          color: "#1f77b4",
+        },
+        {
+          y: toMin(v.errorGlobal),
+          label: "vs true first landfall",
+          color: "#d62728",
+        },
+      ],
+      xLabel: "cable position u [km]",
+      yLabel: "prediction error [min]",
+      xFormat: (x) => x.toFixed(0),
+      yFormat: (y) => y.toFixed(1),
+      zeroLine: true,
+    });
+    errorInfo.textContent = `zero = perfect · truth never enters the prediction`;
+  }
+}
+
+/** The "warning time" cell follows the playback head. */
+function updateWarningRemaining(): void {
+  const w = run?.warning ?? null;
+  if (!run || !w || !Number.isFinite(w.earliest)) {
+    warnRemaining.textContent = "—";
+    return;
+  }
+  const tNow = run.times[frame];
+  const left = w.earliest - tNow;
+  warnRemaining.textContent =
+    left >= 0
+      ? `${fmtDuration(left)} (from t = ${fmtClock(tNow)})`
+      : `landfall passed ${fmtDuration(-left)} ago`;
 }
 
 // ---------------------------------------------------------------------------
@@ -564,6 +673,15 @@ function fmtDuration(s: number): string {
 
 function fmtKm(meters: number): string {
   return `${(meters / 1000).toFixed(meters < 10000 ? 2 : 0)} km`;
+}
+
+function fmtMinutes(s: number): string {
+  return `${(Math.abs(s) / 60).toFixed(1)} min`;
+}
+
+/** Signed duration, e.g. "+0 h 3 min 20 s" / "−0 h 5 min 0 s". */
+function fmtSignedDuration(s: number): string {
+  return `${s >= 0 ? "+" : "−"}${fmtDuration(Math.abs(s))}`;
 }
 
 function fmtLon(lon: number): string {

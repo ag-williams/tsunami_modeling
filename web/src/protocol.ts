@@ -37,6 +37,30 @@ export interface CableGeom {
   lat: Float64Array;
 }
 
+/** Cable-based landfall prediction (cable record + depth only). */
+export interface WarningMsg {
+  tArr: Float64Array; // (n,) envelope-peak arrival at the nodes [s]
+  tCoast: Float64Array; // (n,) travel time node -> shore [s]
+  tPred: Float64Array; // (n,) predicted landfall [s], NaN where unusable
+  valid: Float64Array; // (n,) 1 = usable pick
+  earliest: number; // earliest predicted landfall [s]; NaN if none
+  node: number; // index of the earliest node (-1 if none)
+  spreadStd: number; // spread of the node predictions [s]
+  spreadRange: number;
+  nValid: number;
+  nNodes: number;
+}
+
+/** Truth used to score the prediction -- never fed back into it. */
+export interface ValidationMsg {
+  tTrueLandfall: number; // earliest true arrival at any coast cell [s]
+  errorTarget: Float64Array; // (n,) t_pred,i - truth at node i's shore point
+  errorGlobal: Float64Array; // (n,) t_pred,i - t_true_landfall
+  coastArrival: Float64Array; // (n_coast,) true arrival per coast cell [s]
+  coastValid: Float64Array; // (n_coast,) 1 = usable pick
+  nCoast: number;
+}
+
 export interface RunResultMsg {
   times: Float64Array; // (n_saved,) simulated times [s]
   frames: Float32Array; // (n_saved * ny * nx,) wave height [m], C order
@@ -45,6 +69,8 @@ export interface RunResultMsg {
   nSteps: number;
   waveMax: number;
   cable: CableGeom | null;
+  warning: WarningMsg | null;
+  validation: ValidationMsg | null;
 }
 
 export interface SpectrogramMsg {

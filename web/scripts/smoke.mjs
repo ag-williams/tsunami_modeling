@@ -212,4 +212,49 @@ winProxy.destroy();
 assert(win.u0 > 0 && win.length > 0, `f-k window geometry (${win.u0} + ${win.length})`);
 assert(Number.isFinite(win.slope), "f-k windowed direction metadata");
 
+// ---- landfall prediction (cable record + depth only) + validation -----
+const warning = result.warning;
+const validation = result.validation;
+assert(warning && validation, "warning + validation blocks present");
+assert(
+  warning.t_arr.length === cable.n &&
+    warning.t_coast.length === cable.n &&
+    warning.t_pred.length === cable.n &&
+    warning.n_nodes === cable.n,
+  "warning arrays match the cable nodes",
+);
+assert(validation.n_coast > 0, `coast cells present (${validation.n_coast})`);
+assert(
+  validation.coast_arrival.length === validation.n_coast &&
+    validation.coast_valid.length === validation.n_coast,
+  "coast truth arrays sized",
+);
+assert(
+  validation.error_target.length === cable.n &&
+    validation.error_global.length === cable.n,
+  "error arrays match the cable nodes",
+);
+if (warning.n_valid > 0) {
+  const preds = Array.from(warning.t_pred).filter(Number.isFinite);
+  assert(
+    Math.abs(Math.min(...preds) - warning.earliest) < 1e-9,
+    "earliest = min over node predictions",
+  );
+  const i = warning.node;
+  assert(
+    Math.abs(warning.t_arr[i] + warning.t_coast[i] - warning.earliest) < 1e-9,
+    "t_pred = t_arr + t_coast at the earliest node",
+  );
+  assert(
+    warning.earliest >= 0 &&
+      (Number.isNaN(validation.t_true_landfall) ||
+        validation.t_true_landfall >= 0),
+    `prediction ${warning.earliest.toFixed(0)} s vs truth ` +
+      `${validation.t_true_landfall.toFixed(0)} s`,
+  );
+} else {
+  assert(Number.isNaN(warning.earliest) && warning.node === -1,
+    "no usable picks -> no forecast");
+}
+
 console.log("SMOKE OK");

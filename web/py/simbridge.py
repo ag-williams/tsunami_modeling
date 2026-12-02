@@ -9,6 +9,10 @@ modules; this file only
   pre-exported bathymetry arrays (``tools/export_regions.py``),
 * runs one scenario (source + cable + absorbing edges) and packages the
   saved wave frames and the cable's strain record,
+* predicts the coastal landfall time from the cable record and the
+  depth-derived time-to-coast map (``tsunami.model.forecast``), and
+  scores that prediction against the simulated coastal arrival -- kept
+  strictly separate so the truth can never feed the forecast,
 * computes the two DAS views on demand: the point spectrogram and the
   cable-wide f-k spectrum (the record is collected once; any analysis
   afterwards is just a slice -- no re-running).
@@ -26,6 +30,13 @@ from __future__ import annotations
 
 import numpy as np
 
+from tsunami.model.forecast import (
+    coast_cells,
+    coast_targets,
+    coast_travel_time,
+    landfall_prediction,
+    pick_arrival,
+)
 from tsunami.model.geodata import region_from_arrays
 from tsunami.model.instruments import (
     GRAVITY,
@@ -83,10 +94,25 @@ def scenario_kwargs():
         "t_end": T_END,
     }
 
-# Per-region model state: slug -> {"region", "georef"}.
+# Per-region model state: slug -> {"region", "georef", ...}.
 _REGIONS = {}
 # Last run's artifacts (cable record needed for the DAS views).
 _RUN = {}
+
+
+def _coast_info(slug, region):
+    """Shoreline cell indices and the eikonal field, cached per region.
+
+    ``T_coast`` is a property of the bathymetry alone (fast marching of
+    ``|grad T| = 1 / sqrt(g h)`` from the shore), so it is computed at
+    most once per region no matter how many scenarios are run.
+    """
+    cache = _REGIONS[slug]
+    if "coast_rows" not in cache:
+        rows, cols = np.nonzero(coast_cells(region))
+        cache["coast_rows"], cache["coast_cols"] = rows, cols
+        cache["t_coast"] = coast_travel_time(region)
+    return cache["coast_rows"], cache["coast_cols"], cache["t_coast"]
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +207,11 @@ def run_scenario(slug, height, source_lon, source_lat,
     dict
         ``times`` (n_saved), ``frames`` (n_saved * ny * nx, float32 flat),
         ``shape`` = [n_saved, ny, nx], ``dt``, ``n_steps``, ``wave_max``,
-        and ``cable`` (flat node arrays) or ``None``.
+        ``cable`` (flat node arrays) or ``None``, and with a cable also
+        ``warning`` (the landfall prediction from the cable record and
+        depth -- no coastal output enters it) and ``validation`` (the
+        true coastal arrival, kept separate so it can only score the
+        prediction).
     """
     if slug not in _REGIONS:
         raise RuntimeError(f"region {slug!r} is not loaded")
@@ -207,10 +237,16 @@ def run_scenario(slug, height, source_lon, source_lat,
     n_steps = max(1, int(round(float(T_END) / dt)))
     save_every = max(1, int(round(n_steps / TARGET_FRAMES)))
     samples = []
+    coast_samples = []
+    if cable is not None:
+        # The coastal record is collected strictly for *validation* of
+        # the cable-based prediction below -- it is never an input to it.
+        coast_rows, coast_cols, _ = _coast_info(slug, region)
 
     def on_step(n, eta):
         if cable is not None:
             samples.append(eta[cable.rows, cable.cols])
+            coast_samples.append(eta[coast_rows, coast_cols])
         if progress is not None and n % PROGRESS_EVERY == 0:
             progress(min(1.0, n / n_steps))
 
@@ -232,6 +268,7 @@ def run_scenario(slug, height, source_lon, source_lat,
 
     # -- the cable's DAS record -----------------------------------------
     cable_out = None
+    warning = validation = None
     if cable is not None:
         ssh = np.asarray(samples)                      # (nt, nu)
         theta = propagation_angle(cable, (float(source_x), float(source_y)))
@@ -250,6 +287,9 @@ def run_scenario(slug, height, source_lon, source_lat,
         _RUN["cable"] = cable
         _RUN["strain"] = strain                       # (nt, nu)
         _RUN["dt"] = float(result.dt)
+        warning, validation = _landfall_outlook(
+            slug, region, cable, strain, float(result.dt),
+            np.asarray(coast_samples), coast_rows, coast_cols)
     else:
         _RUN["cable"] = None
         _RUN["strain"] = None
@@ -263,7 +303,86 @@ def run_scenario(slug, height, source_lon, source_lat,
         "n_steps": int(result.n_steps),
         "wave_max": wave_max,
         "cable": cable_out,
+        "warning": warning,
+        "validation": validation,
     }
+
+
+# ---------------------------------------------------------------------------
+# Cable-based landfall prediction (and its validation, kept separate)
+# ---------------------------------------------------------------------------
+
+def _landfall_outlook(slug, region, cable, strain, dt,
+                      coast_eta, coast_rows, coast_cols):
+    """Predicted landfall from the cable record + depth, then its score.
+
+    The *prediction* consumes only ``strain`` (the DAS record) and
+    ``T_coast`` (bathymetry through the eikonal solve): envelope-peak
+    arrival at each node plus that node's travel time to shore,
+    ``t_pred,i = t_arrival,i + T_coast,i``.  The coastal record
+    ``coast_eta`` enters **only** the validation below -- it is never an
+    argument of :func:`~tsunami.model.forecast.landfall_prediction`, so
+    the truth cannot leak into the forecast.
+
+    Returns ``(warning, validation)`` flat dicts for the JS boundary.
+    """
+    _, _, t_coast = _coast_info(slug, region)
+    t_nodes = t_coast[cable.rows, cable.cols]
+
+    # -- prediction: cable record + depth only --------------------------
+    arrival, valid = pick_arrival(strain, dt)
+    usable = valid & np.isfinite(t_nodes)
+    t_pred = np.where(usable, arrival + t_nodes, np.nan)
+    if np.any(usable):
+        pred = landfall_prediction(arrival, t_nodes, valid=valid)
+        earliest = float(pred["earliest"])
+        node = int(pred["node"])
+        spread_std = float(pred["spread_std"])
+        spread_range = float(pred["spread_range"])
+    else:  # nothing usable (flat record / too-short run): no forecast
+        earliest = spread_std = spread_range = float("nan")
+        node = -1
+
+    # -- validation: the truth, computed separately and only here -------
+    coast_arrival, coast_valid = pick_arrival(coast_eta, dt)
+    t_true = (float(np.min(coast_arrival[coast_valid]))
+              if np.any(coast_valid) else float("nan"))
+    error_global = np.where(usable, t_pred - t_true, np.nan)
+
+    # Each node predicts its own nearest shore point (the end of its
+    # steepest-descent path on T_coast): score against that cell's true
+    # arrival as well as against the global first landfall.
+    coast_index = np.full((region.ny, region.nx), -1, dtype=int)
+    coast_index[coast_rows, coast_cols] = np.arange(coast_rows.size)
+    tr, tc = coast_targets(t_coast, cable.rows, cable.cols)
+    target = coast_index[tr, tc]
+    target_safe = np.clip(target, 0, None)
+    target_ok = usable & (target >= 0) & coast_valid[target_safe]
+    t_true_target = np.full(cable.n, np.nan)
+    t_true_target[target_ok] = coast_arrival[target_safe[target_ok]]
+    error_target = np.where(target_ok, t_pred - t_true_target, np.nan)
+
+    warning = {
+        "t_arr": _flat(arrival),
+        "t_coast": _flat(t_nodes),
+        "t_pred": _flat(t_pred),
+        "valid": _flat(usable),
+        "earliest": earliest,
+        "node": node,
+        "spread_std": spread_std,
+        "spread_range": spread_range,
+        "n_valid": int(np.count_nonzero(usable)),
+        "n_nodes": int(cable.n),
+    }
+    validation = {
+        "t_true_landfall": t_true,
+        "error_target": _flat(error_target),
+        "error_global": _flat(error_global),
+        "coast_arrival": _flat(coast_arrival),
+        "coast_valid": _flat(coast_valid),
+        "n_coast": int(coast_rows.size),
+    }
+    return warning, validation
 
 
 # ---------------------------------------------------------------------------

@@ -93,14 +93,17 @@ where:
 | `src/tsunami/model/geodata.py` | Rasterio-free geography: `GeoRef`, `land_mask`, `region_from_arrays` (also runs in Pyodide) |
 | `src/tsunami/model/bathymetry_raster.py` | Real bathymetry: GeoTIFF -> `Region` (land mask, windowing, smoothing) |
 | `src/tsunami/model/instruments.py` | Instrument layer: cable strain equation, f–k spectrum, spectrogram |
+| `src/tsunami/model/forecast.py` | Coastal warning: eikonal time-to-coast (fast marching), arrival picking, landfall prediction |
 | `src/tsunami/model/scenario.py` | Scenario: seismic source, absorbing layer, region run driver |
 | `tools/export_regions.py` | Dev-side: GeoTIFFs -> browser-ready float32 arrays + metadata |
+| `tools/export_luts.py` | Dev-side: cmocean colormaps -> the heatmaps' LUT tables (`web/src/cmocean_luts.ts`) |
 | `tests/test_solver1d.py` | pytest: convergence order, wave speed, energy, input validation |
 | `tests/test_solver2d.py` | pytest: 2-D convergence, y-uniform reduction vs 1-D, wavefront, energy, CFL |
 | `tests/test_bathymetry2d.py` | pytest: region geometry, coastline shape, shoaling, smoothness, validation |
 | `tests/test_scenario.py` | pytest: coastline masking vs symmetric reference, energy, sponge, source |
 | `tests/test_bathymetry_raster.py` | pytest: raster loading, land mask, window/stride/smoothing, real files |
 | `tests/test_instruments.py` | pytest: cable geometry, analysis windows, strain equation, f–k, spectrogram |
+| `tests/test_forecast.py` | pytest: eikonal solver (analytic + scikit-fmm cross-check), arrival picks, prediction |
 | `notebooks/01_validation_1d.ipynb` | Phase 1 validation: three benchmarks vs the analytical solutions |
 | `notebooks/02_validation_2d.ipynb` | Phase 2 validation: standing-wave GIF + convergence, circular wavefront |
 | `notebooks/03_modeled_region_2d.ipynb` | Phase 3 demo: region map, wave animation, shoaling/reflection/absorption checks |
@@ -108,7 +111,7 @@ where:
 | `notebooks/05_cable_strain_fk.ipynb` | Phase 5: cable strain, windowed f–k spectrum, point spectrogram |
 | `bathymetry_data/*.tiff` | Real elevation grids (California, Cascadia, Gulf of Alaska, Guatemala Basin, Mariana Trench), 1 arc-min ETOPO GeoTIFF |
 | `web/` | **The interactive simulator**: TypeScript UI + Pyodide Web Worker |
-| `web/py/simbridge.py` | App-side runner: region/scenario/DAS views for the UI (no modeling) |
+| `web/py/simbridge.py` | App-side runner: region/scenario/DAS views + landfall prediction for the UI (no modeling) |
 | `web/scripts/smoke.mjs` | End-to-end smoke test of the browser stack under real Pyodide (Node) |
 | `.github/workflows/deploy.yml` | GitHub Actions: build `web/`, publish to GitHub Pages |
 | `final_project_brainstorming.md` | Project scope document |

@@ -140,6 +140,30 @@ function run(req: Extract<WorkerRequest, { type: "run" }>): RunResultMsg {
           lat: js.cable.lat,
         }
       : null,
+    warning: js.warning
+      ? {
+          tArr: js.warning.t_arr,
+          tCoast: js.warning.t_coast,
+          tPred: js.warning.t_pred,
+          valid: js.warning.valid,
+          earliest: Number(js.warning.earliest),
+          node: Number(js.warning.node),
+          spreadStd: Number(js.warning.spread_std),
+          spreadRange: Number(js.warning.spread_range),
+          nValid: Number(js.warning.n_valid),
+          nNodes: Number(js.warning.n_nodes),
+        }
+      : null,
+    validation: js.validation
+      ? {
+          tTrueLandfall: Number(js.validation.t_true_landfall),
+          errorTarget: js.validation.error_target,
+          errorGlobal: js.validation.error_global,
+          coastArrival: js.validation.coast_arrival,
+          coastValid: js.validation.coast_valid,
+          nCoast: Number(js.validation.n_coast),
+        }
+      : null,
   };
 }
 
