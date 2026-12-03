@@ -179,6 +179,32 @@ def load_region(slug, elevation, nx, ny, lon0, lon1, lat0, lat1,
     }
 
 
+def get_time_to_coast(slug):
+    """The depth-derived time-to-coast map ``T_coast`` [s], for display.
+
+    A property of the bathymetry alone -- the eikonal solve
+    ``|grad T| = 1 / sqrt(g h)`` from the shore (see
+    :mod:`tsunami.model.forecast`) -- and *exactly* the field the
+    landfall prediction consumes.  Exposed as a map layer so the user
+    can see what the prediction is based on.  Land is ``inf``.
+
+    Returns a flat ``values`` array (ny * nx, row 0 = south) plus the
+    grid shape and the largest finite travel time ``t_max`` [s].
+    """
+    if slug not in _REGIONS:
+        raise RuntimeError(f"region {slug!r} is not loaded")
+    region = _REGIONS[slug]["region"]
+    _, _, t_coast = _coast_info(slug, region)
+    values = np.ascontiguousarray(t_coast, dtype=np.float64).ravel()
+    finite = values[np.isfinite(values)]
+    return {
+        "values": values,
+        "nx": int(region.nx),
+        "ny": int(region.ny),
+        "t_max": float(finite.max()) if finite.size else 0.0,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Scenario run
 # ---------------------------------------------------------------------------

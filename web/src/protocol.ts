@@ -105,6 +105,16 @@ export interface RegionInfoMsg {
   zMax: number;
 }
 
+/** Depth-derived time-to-coast field (eikonal solve) for the map layer. */
+export interface TtcMsg {
+  /** (ny * nx,) travel time to the coast [s]; +inf on land. */
+  values: Float64Array;
+  nx: number;
+  ny: number;
+  /** Largest finite travel time in the region [s]. */
+  tMax: number;
+}
+
 export interface InitMsg {
   pyodideVersion: string;
   pythonVersion: string;
@@ -134,6 +144,7 @@ export type WorkerRequest =
       sourceLonLat: [number, number];
       cableEnds: [[number, number], [number, number]] | null;
     }
+  | { id: number; type: "ttc"; slug: string }
   | { id: number; type: "spectrogram"; node: number }
   | {
       id: number;

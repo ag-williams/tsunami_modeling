@@ -39,6 +39,7 @@ export class HeatmapPlot {
 
   setPlaceholder(text: string): void {
     this.placeholder = text;
+    this.data = null; // drop any previous simulation's grid
     this.redraw();
   }
 
@@ -266,6 +267,7 @@ export class LinePlot {
 
   setPlaceholder(text: string): void {
     this.placeholder = text;
+    this.data = null; // drop any previous simulation's series
     this.redraw();
   }
 

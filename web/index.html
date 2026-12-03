@@ -10,8 +10,30 @@
       <div>
         <h1>Tsunami Propagation & DAS Cable Response</h1>
         <p class="subtitle">
-          Linear long-wave (CTCS) tsunami model with fibre-optic cable strain
-          — Python runs in your browser with Pyodide, no server.
+          Numerical model simulation of tsunami propagation following 2D
+          elliptical wave equation for shallow water waves:
+        </p>
+        <p class="equation">
+          <math display="block">
+            <mfrac>
+              <mrow>
+                <msup><mo>∂</mo><mn>2</mn></msup><mi>η</mi>
+              </mrow>
+              <mrow>
+                <mo>∂</mo><msup><mi>t</mi><mn>2</mn></msup>
+              </mrow>
+            </mfrac>
+            <mo>=</mo>
+            <mo>∇</mo><mo>⋅</mo>
+            <mo>(</mo>
+            <mi>g</mi><mi>h</mi><mo>(</mo><mi>x</mi><mo>,</mo><mi>y</mi><mo>)</mo>
+            <mo>∇</mo><mi>η</mi>
+            <mo>)</mo>
+          </math>
+        </p>
+        <p class="subtitle">
+          This numerical model was solved using a Centered in Time Centered in
+          Space (CTCS) scheme.
         </p>
       </div>
       <div id="status" class="status">Starting…</div>
@@ -47,6 +69,12 @@
 
         <section>
           <h2>Tsunami source</h2>
+          <div class="row mode-row">
+            <label>
+              <input type="radio" name="map-mode" id="mode-source" checked />
+              Place source
+            </label>
+          </div>
           <p class="hint">
             Click anywhere on the map to place the source; press
             “Run simulation” to start.
@@ -57,10 +85,6 @@
         <section>
           <h2>Fibre-optic cable</h2>
           <div class="row mode-row">
-            <label>
-              <input type="radio" name="map-mode" id="mode-source" checked />
-              Place source
-            </label>
             <label>
               <input type="radio" name="map-mode" id="mode-cable" />
               Draw cable
@@ -86,6 +110,54 @@
               <input type="radio" name="map-layer" id="layer-wave" />
               Wave height
             </label>
+            <label>
+              <input type="radio" name="map-layer" id="layer-ttc" />
+              Time to coast
+            </label>
+          </div>
+        </section>
+
+        <section>
+          <h2>Colour scale</h2>
+          <div id="scale-wave" class="scale-group" hidden>
+            <label class="scale-label" for="wave-scale">
+              wave height saturation
+              <span id="wave-scale-label" class="readout">—</span>
+            </label>
+            <input
+              id="wave-scale"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              value="1"
+            />
+            <p class="hint">
+              Colour bar spans ± the chosen sea-surface height.
+            </p>
+          </div>
+          <div id="scale-bathymetry" class="scale-group">
+            <div class="row scale-nums">
+              <label class="scale-label" for="z-min">
+                bed min [m]
+                <input id="z-min" type="number" step="10" />
+              </label>
+              <label class="scale-label" for="z-max">
+                bed max [m]
+                <input id="z-max" type="number" step="10" />
+              </label>
+            </div>
+            <p class="hint">Colour bar spans the chosen bed-elevation range.</p>
+          </div>
+          <div id="scale-ttc" class="scale-group" hidden>
+            <label class="scale-label" for="ttc-max">
+              time-to-coast maximum
+              <span id="ttc-max-label" class="readout">—</span>
+            </label>
+            <input id="ttc-max" type="range" min="0" max="1" step="1" value="1" />
+            <p class="hint">
+              Colour bar spans 0 to the chosen travel time to the coast.
+            </p>
           </div>
         </section>
 
@@ -198,7 +270,10 @@
               </div>
               <div>
                 <span class="k">earliest node</span>
-                <span id="warn-node" class="v">—</span>
+                <span class="v">
+                  <span class="warn-marker">▲</span>
+                  <span id="warn-node">—</span>
+                </span>
               </div>
               <div>
                 <span class="k">actual landfall (truth)</span>
@@ -209,10 +284,14 @@
                 <span id="warn-error" class="v">—</span>
               </div>
             </div>
+            <p class="warning-legend">
+              <span class="warn-marker">▲</span> node used for this prediction —
+              marked along the cable on the map.
+            </p>
             <p class="hint">
               Prediction uses only the cable strain record and the
-              depth-derived time-to-coast map; the coastal output is used
-              afterwards to score it, never to make it.
+              depth-derived time-to-coast map. Toggle the map layer on the
+              right to see this map.
             </p>
           </section>
 

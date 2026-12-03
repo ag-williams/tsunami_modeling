@@ -75,6 +75,22 @@ const info = infoProxy.toJs();
 infoProxy.destroy();
 assert(info.water_fraction > 0.5, `region loads (${info.water_fraction} water)`);
 
+// ---- depth-derived time-to-coast map (the "Time to coast" layer) ---------
+const ttcProxy = bridge.get_time_to_coast(slug);
+const ttc = ttcProxy.toJs({
+  dict_converter: Object.fromEntries,
+  create_pyproxies: false,
+});
+ttcProxy.destroy();
+assert(
+  ttc.values.length === meta.nx * meta.ny && ttc.t_max > 0,
+  `time-to-coast map sized, max ${(ttc.t_max / 60).toFixed(1)} min`,
+);
+assert(
+  ttc.nx === meta.nx && ttc.ny === meta.ny,
+  "time-to-coast grid shape matches the region",
+);
+
 // ---- pick a water source and a water cable from the mask -----------------
 const wet = new Uint8Array(meta.nx * meta.ny);
 for (let i = 0; i < wet.length; i++) wet[i] = elevation[i] < -meta.h_min ? 1 : 0;

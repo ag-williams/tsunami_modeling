@@ -11,6 +11,7 @@ import type {
   RegionMeta,
   RunResultMsg,
   SpectrogramMsg,
+  TtcMsg,
   WorkerRequest,
   WorkerResponse,
 } from "./protocol";
@@ -109,5 +110,10 @@ export class SimClient {
   /** f-k spectrum of the strain record (whole cable, or a window). */
   fk(window?: { u0: number; length: number }): Promise<FkMsg> {
     return this.request<FkMsg>({ type: "fk", window });
+  }
+
+  /** Depth-derived time-to-coast field of the loaded region. */
+  ttc(slug: string): Promise<TtcMsg> {
+    return this.request<TtcMsg>({ type: "ttc", slug });
   }
 }

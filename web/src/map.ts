@@ -8,9 +8,10 @@
 // sees pixels.
 
 import { bathyLut, LAND_RGB, lutColor, WAVE_LUT, type Lut } from "./colormaps";
+import { TEMPO_LUT } from "./cmocean_luts";
 import type { CableGeom, RegionMeta } from "./protocol";
 
-export type MapLayer = "bathymetry" | "wave";
+export type MapLayer = "bathymetry" | "wave" | "ttc";
 export type MapMode = "source" | "cable";
 
 export interface MapCallbacks {
@@ -51,11 +52,19 @@ export class MapView {
   private frameIndex = 0;
   /** Colour scale of the wave layer [m]; |eta| >= waveScale saturates. */
   private waveScale = 1;
+  /** Depth-derived time-to-coast field [min], (ny * nx,), null until asked. */
+  private ttcValues: Float64Array | null = null;
+  /** Colour scale of the time-to-coast layer [min]; >= ttcScale saturates. */
+  private ttcScale = 1;
+  /** Displayed bed-elevation range [m]; null = the region's own range. */
+  private zRange: [number, number] | null = null;
 
   private source: [number, number] | null = null;
   private cableEnds: [[number, number], [number, number]] | null = null;
   private cableGeom: CableGeom | null = null;
   private pickNode: number | null = null;
+  /** Node used by the coastal-warning panel (marked ▲ along the cable). */
+  private warningNode: number | null = null;
   /** Cable stretch [m] currently analysed by the f-k view, if any. */
   private fkWindow: { u0: number; length: number } | null = null;
 
@@ -103,7 +112,10 @@ export class MapView {
     this.cableEnds = null;
     this.cableGeom = null;
     this.pickNode = null;
+    this.warningNode = null;
     this.fkWindow = null;
+    this.ttcValues = null;
+    this.zRange = null;
     this.image = null;
     this.bathyLutCache = bathyLut(meta.z_min, meta.z_max);
     this.render();
@@ -160,6 +172,45 @@ export class MapView {
 
   setPickNode(node: number | null): void {
     this.pickNode = node;
+    this.render();
+  }
+
+  /** Node used by the coastal-warning panel (drawn ▲ along the cable). */
+  setWarningNode(node: number | null): void {
+    this.warningNode = node;
+    this.render();
+  }
+
+  /** Colour scale of the wave layer [m] (clamped away from zero). */
+  setWaveScale(scale: number): void {
+    this.waveScale = scale > 0 ? scale : 1e-6;
+    this.image = null;
+    this.render();
+  }
+
+  /** Displayed bed-elevation range [m] (null = the region's own range). */
+  setZRange(range: [number, number] | null): void {
+    this.zRange = range && range[1] > range[0] ? range : null;
+    this.bathyLutCache = bathyLut(
+      this.zRange ? this.zRange[0] : this.meta!.z_min,
+      this.zRange ? this.zRange[1] : this.meta!.z_max,
+    );
+    this.image = null;
+    this.render();
+  }
+
+  /** Depth-derived time-to-coast field [min]; scale starts at its maximum. */
+  setTtc(values: Float64Array, scaleMax: number): void {
+    this.ttcValues = values;
+    this.ttcScale = scaleMax > 0 ? scaleMax : 1;
+    this.image = null;
+    this.render();
+  }
+
+  /** Colour scale of the time-to-coast layer [min] (clamped away from zero). */
+  setTtcScale(scale: number): void {
+    this.ttcScale = scale > 0 ? scale : 1e-6;
+    this.image = null;
     this.render();
   }
 
@@ -220,7 +271,8 @@ export class MapView {
     if (
       this.image &&
       this.imageLayer === this.layer &&
-      this.imageFrame === this.frameIndex
+      // Only the wave layer depends on the playback frame.
+      (this.layer !== "wave" || this.imageFrame === this.frameIndex)
     ) {
       return;
     }
@@ -233,9 +285,14 @@ export class MapView {
     const wet = this.wet!;
     const elev = this.elevation!;
     const wave = this.layer === "wave" && this.frames !== null;
-    const lut: Lut = wave ? WAVE_LUT : this.bathyLutCache!;
-    const zMin = meta.z_min;
-    const zMax = meta.z_max;
+    const ttc = this.layer === "ttc" && this.ttcValues !== null;
+    const lut: Lut = wave
+      ? WAVE_LUT
+      : ttc
+        ? TEMPO_LUT
+        : this.bathyLutCache!;
+    const zMin = this.zRange ? this.zRange[0] : meta.z_min;
+    const zMax = this.zRange ? this.zRange[1] : meta.z_max;
     const frameOffset =
       wave && this.frameShape
         ? this.frameIndex * nx * ny
@@ -252,6 +309,13 @@ export class MapView {
           if (wet[g]) {
             const t = 0.5 + 0.5 * this.frames![frameOffset + g] / this.waveScale;
             rgb = lutColor(lut, Math.max(0, Math.min(1, t)));
+          } else {
+            rgb = LAND_RGB;
+          }
+        } else if (ttc) {
+          const t = this.ttcValues![g];
+          if (wet[g] && Number.isFinite(t)) {
+            rgb = lutColor(lut, Math.max(0, Math.min(1, t / this.ttcScale)));
           } else {
             rgb = LAND_RGB;
           }
@@ -364,9 +428,15 @@ export class MapView {
       ctx.fillText(`+${this.waveScale.toFixed(2)} m`, barX + barW + 5, r.y + 6);
       ctx.fillText(`-${this.waveScale.toFixed(2)} m`, barX + barW + 5, r.y + r.h - 6);
       ctx.fillText("η", barX + barW + 5, r.y + r.h / 2);
+    } else if (this.layer === "ttc" && this.ttcValues) {
+      ctx.fillText(`${Math.round(this.ttcScale)} min`, barX + barW + 5, r.y + 6);
+      ctx.fillText("0 min", barX + barW + 5, r.y + r.h - 6);
+      ctx.fillText("T_coast", barX + barW + 5, r.y + r.h / 2);
     } else {
-      ctx.fillText(`${Math.round(meta.z_max)} m`, barX + barW + 5, r.y + 6);
-      ctx.fillText(`${Math.round(meta.z_min)} m`, barX + barW + 5, r.y + r.h - 6);
+      const zMin = this.zRange ? this.zRange[0] : meta.z_min;
+      const zMax = this.zRange ? this.zRange[1] : meta.z_max;
+      ctx.fillText(`${Math.round(zMax)} m`, barX + barW + 5, r.y + 6);
+      ctx.fillText(`${Math.round(zMin)} m`, barX + barW + 5, r.y + r.h - 6);
       ctx.fillText("bed", barX + barW + 5, r.y + r.h / 2);
     }
   }
@@ -460,6 +530,27 @@ export class MapView {
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Coastal-warning node: the ▲ shown in the warning panel.
+    if (this.warningNode !== null && this.cableGeom) {
+      const i = Math.max(
+        0,
+        Math.min(this.cableGeom.n - 1, this.warningNode),
+      );
+      const p = this.geoToPixel(this.cableGeom.lon[i], this.cableGeom.lat[i]);
+      ctx.save();
+      ctx.fillStyle = "#e8590c";
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 11);
+      ctx.lineTo(p.x + 9, p.y + 6);
+      ctx.lineTo(p.x - 9, p.y + 6);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();

@@ -13,6 +13,7 @@ import {
   type RegionInfoMsg,
   type RunResultMsg,
   type SpectrogramMsg,
+  type TtcMsg,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
@@ -167,6 +168,21 @@ function run(req: Extract<WorkerRequest, { type: "run" }>): RunResultMsg {
   };
 }
 
+function ttc(req: Extract<WorkerRequest, { type: "ttc" }>): TtcMsg {
+  const result = bridge.get_time_to_coast(req.slug);
+  const js: any = result.toJs({
+    dict_converter: Object.fromEntries,
+    create_pyproxies: false,
+  });
+  result.destroy();
+  return {
+    values: js.values,
+    nx: Number(js.nx),
+    ny: Number(js.ny),
+    tMax: Number(js.t_max),
+  };
+}
+
 function spectrogram(
   req: Extract<WorkerRequest, { type: "spectrogram" }>,
 ): SpectrogramMsg {
@@ -223,6 +239,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         const payload = run(req);
         // The frame stack is the big one: transfer, don't copy.
         send({ type: "result", id: req.id, payload }, [payload.frames.buffer]);
+        break;
+      }
+      case "ttc": {
+        const payload = ttc(req);
+        send({ type: "result", id: req.id, payload }, [payload.values.buffer]);
         break;
       }
       case "spectrogram":

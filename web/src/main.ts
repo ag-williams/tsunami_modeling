@@ -6,17 +6,12 @@ import "./styles.css";
 
 import { SPEED_LUT, TEMPO_LUT } from "./cmocean_luts";
 import { HeatmapPlot, LinePlot, type HeatmapData } from "./plots";
-import { MapView } from "./map";
+import { MapView, type MapLayer } from "./map";
 import type { CableGeom, RegionMeta, RunResultMsg } from "./protocol";
 import { SimClient } from "./simclient";
 
 // Frames per second of playback at 1x (the 5 h run then takes ~24 s).
 const BASE_FPS = 8;
-
-// The wave layer's colour scale, as a fraction of the initial tsunami
-// height: 0.7 keeps the wave visible as it spreads over large distances
-// (the leading crest saturates at the scale's extremes).
-const WAVE_COLOR_FRACTION = 0.7;
 
 const $ = <T extends HTMLElement>(id: string): T => {
   const el = document.getElementById(id);
@@ -52,6 +47,12 @@ const warnNode = $("warn-node");
 const warnTrue = $("warn-true");
 const warnError = $("warn-error");
 const errorInfo = $("error-info");
+const waveScale = $<HTMLInputElement>("wave-scale");
+const waveScaleLabel = $("wave-scale-label");
+const zMinInput = $<HTMLInputElement>("z-min");
+const zMaxInput = $<HTMLInputElement>("z-max");
+const ttcMax = $<HTMLInputElement>("ttc-max");
+const ttcMaxLabel = $("ttc-max-label");
 
 function setStatus(text: string, cls = ""): void {
   statusEl.textContent = text;
@@ -88,6 +89,14 @@ let lastTs: number | null = null;
 let frameAccum = 0;
 
 const spectrogramCache = new Map<number, HeatmapData>();
+
+// The depth-derived time-to-coast field of the current region [min],
+// fetched on demand for the map layer (bathymetry-only: no run needed).
+let ttcCache: { values: Float64Array; tMaxMin: number } | null = null;
+
+// Bumped whenever the DAS/warning views are cleared: an in-flight
+// spectrogram / f-k answer from the *previous* state is then dropped.
+let plotEpoch = 0;
 
 // ---------------------------------------------------------------------------
 // Map + plots
@@ -218,10 +227,14 @@ async function loadRegion(slug: string): Promise<void> {
   sourceState = null;
   cableEndsState = null;
   spectrogramCache.clear();
+  ttcCache = null;
   mapWrap.classList.remove("has-run");
   map.setRegion(meta, elevation, wet);
   map.setLayer("bathymetry");
   ($("layer-bathymetry") as HTMLInputElement).checked = true;
+  showScaleControls("bathymetry");
+  zMinInput.value = String(Math.round(meta.z_min));
+  zMaxInput.value = String(Math.round(meta.z_max));
   regionDesc.textContent =
     `${meta.description} — ${meta.nx}×${meta.ny} nodes, ` +
     `${fmtKm(meta.dx_m)}×${fmtKm(meta.dy_m)} per cell`;
@@ -278,6 +291,7 @@ async function doRun(): Promise<void> {
 
   runButton.disabled = true;
   playing = false;
+  plotEpoch++; // in-flight DAS answers describe the previous run
   setStatus("Running simulation…", "busy");
   setProgress(0);
   try {
@@ -292,16 +306,23 @@ async function doRun(): Promise<void> {
     setTimeout(() => setProgress(0), 400);
 
     cableGeom = run.cable;
-    map.setRun(
-      run.frames,
-      run.shape,
-      WAVE_COLOR_FRACTION * parseFloat(heightSlider.value),
-    );
+
+    // Wave colour scale: the slider spans 0 .. initial wave height and
+    // defaults to the full height after every run.
+    const height = parseFloat(heightSlider.value);
+    waveScale.max = String(height);
+    waveScale.step = String(Math.max(0.01, height / 200));
+    waveScale.value = String(height);
+    waveScaleLabel.textContent = `± ${height.toFixed(2)} m`;
+
+    map.setRun(run.frames, run.shape, height);
+    map.setWaveScale(height);
     map.setCableEnds(cableEndsState);
     map.setCableGeom(cableGeom);
     map.setLayer("wave");
     mapWrap.classList.add("has-run");
     ($("layer-wave") as HTMLInputElement).checked = true;
+    showScaleControls("wave");
 
     scrub.max = String(run.shape[0] - 1);
     nodeSlider.max = cableGeom ? String(cableGeom.n - 1) : "1";
@@ -318,6 +339,12 @@ async function doRun(): Promise<void> {
       void refreshFk();
     } else {
       cableInfo.textContent = "cable: none drawn";
+      // No cable in this run: wipe every DAS/warning view so nothing
+      // from the previous simulation stays on screen.
+      pickNode = null;
+      nodeSlider.value = "0";
+      map.setPickNode(null);
+      map.setWarningNode(null);
       clearDasiPlots();
     }
     updateWarning();
@@ -330,7 +357,7 @@ async function doRun(): Promise<void> {
     updatePlayButton();
     startLoop();
     setStatus(
-      `Simulated ${fmtClock(run.times[run.shape[0] - 1])} in ${run.nSteps} steps ` +
+      `Simulated ${fmtDuration(run.times[run.shape[0] - 1])} in ${run.nSteps} steps ` +
         `(dt = ${run.dt.toFixed(1)} s) — playback ${run.shape[0]} frames`,
     );
   } catch (err) {
@@ -351,7 +378,7 @@ function resetPlayback(): void {
   frameAccum = 0;
   direction = 1;
   scrub.value = "0";
-  timeLabel.textContent = "t = —";
+  timeLabel.textContent = "simulated time: —";
   updatePlayButton();
   updateDirectionButton();
 }
@@ -409,6 +436,7 @@ function updateDirectionButton(): void {
 // ---------------------------------------------------------------------------
 
 function clearDasiPlots(): void {
+  plotEpoch++; // drop in-flight answers from the previous state
   pickLabel.textContent = "select a point on the cable";
   fkInfo.textContent = "";
   configureFkControls(false);
@@ -444,6 +472,7 @@ function updateWarning(): void {
     }
     warningInfo.textContent = "";
     errorInfo.textContent = "";
+    map.setWarningNode(null);
     errorPlot.setPlaceholder(
       "Draw a cable and run the simulation to see the per-node prediction error",
     );
@@ -455,17 +484,18 @@ function updateWarning(): void {
   warningInfo.textContent =
     `${w!.nValid}/${w!.nNodes} nodes with a usable pick`;
   warnLandfall.textContent = finite(w!.earliest)
-    ? `t = ${fmtClock(w!.earliest)}`
+    ? `t = ${fmtDuration(w!.earliest)}`
     : "no usable node picks";
   warnSpread.textContent =
     finite(w!.spreadStd) && w!.nValid > 1
-      ? `± ${fmtMinutes(w!.spreadStd)} (range ${fmtMinutes(w!.spreadRange)})`
+      ? `± ${fmtDuration(w!.spreadStd)} (range ${fmtDuration(w!.spreadRange)})`
       : "—";
   warnNode.textContent = w!.node >= 0
-    ? `u = ${fmtKm(c.u[w!.node])} · depth ${fmtKm(c.h[w!.node])}`
+    ? `${fmtKm(c.u[w!.node])} along the cable · depth ${fmtKm(c.h[w!.node])}`
     : "—";
+  map.setWarningNode(w!.node >= 0 ? w!.node : null);
   warnTrue.textContent = v && finite(v.tTrueLandfall)
-    ? `t = ${fmtClock(v.tTrueLandfall)}`
+    ? `t = ${fmtDuration(v.tTrueLandfall)}`
     : "—";
   warnError.textContent =
     v && finite(v.tTrueLandfall) && finite(w!.earliest)
@@ -485,11 +515,6 @@ function updateWarning(): void {
           label: "vs arrival at node's nearest shore point",
           color: "#1f77b4",
         },
-        {
-          y: toMin(v.errorGlobal),
-          label: "vs true first landfall",
-          color: "#d62728",
-        },
       ],
       xLabel: "cable position u [km]",
       yLabel: "prediction error [min]",
@@ -497,7 +522,7 @@ function updateWarning(): void {
       yFormat: (y) => y.toFixed(1),
       zeroLine: true,
     });
-    errorInfo.textContent = `zero = perfect · truth never enters the prediction`;
+    errorInfo.textContent = `zero = perfect`;
   }
 }
 
@@ -512,7 +537,7 @@ function updateWarningRemaining(): void {
   const left = w.earliest - tNow;
   warnRemaining.textContent =
     left >= 0
-      ? `${fmtDuration(left)} (from t = ${fmtClock(tNow)})`
+      ? `${fmtDuration(left)} (from t = ${fmtDuration(tNow)})`
       : `landfall passed ${fmtDuration(-left)} ago`;
 }
 
@@ -569,6 +594,7 @@ function selectNode(node: number): void {
 }
 
 async function refreshSpectrogram(node: number): Promise<void> {
+  const epoch = plotEpoch;
   const cached = spectrogramCache.get(node);
   if (cached) {
     spectrogramPlot.draw(cached);
@@ -576,11 +602,12 @@ async function refreshSpectrogram(node: number): Promise<void> {
   }
   try {
     const msg = await client.spectrogram(node);
+    if (epoch !== plotEpoch) return; // state was cleared meanwhile
     const data: HeatmapData = {
       x: msg.t,
       y: msg.f,
       values: msg.power,
-      xLabel: "sim time",
+      xLabel: "sim time [h:min:s]",
       yLabel: "frequency [mHz]",
       xFormat: (v) => fmtClock(v),
       yFormat: (v) => (v * 1000).toFixed(2),
@@ -598,6 +625,7 @@ async function refreshSpectrogram(node: number): Promise<void> {
 }
 
 async function refreshFk(): Promise<void> {
+  const epoch = plotEpoch;
   const win = fkWindow();
   // Highlight the analysed stretch on the map (whole cable by default).
   if (cableGeom) {
@@ -605,6 +633,7 @@ async function refreshFk(): Promise<void> {
   }
   try {
     const msg = await client.fk(win);
+    if (epoch !== plotEpoch) return; // state was cleared meanwhile
     // The tsunami lobe: f = 0..5 mHz (the negative half of a real
     // record is its conjugate mirror) and ±0.5 rad/km.
     const fMax = 0.005;
@@ -675,10 +704,6 @@ function fmtKm(meters: number): string {
   return `${(meters / 1000).toFixed(meters < 10000 ? 2 : 0)} km`;
 }
 
-function fmtMinutes(s: number): string {
-  return `${(Math.abs(s) / 60).toFixed(1)} min`;
-}
-
 /** Signed duration, e.g. "+0 h 3 min 20 s" / "−0 h 5 min 0 s". */
 function fmtSignedDuration(s: number): string {
   return `${s >= 0 ? "+" : "−"}${fmtDuration(Math.abs(s))}`;
@@ -690,6 +715,57 @@ function fmtLon(lon: number): string {
 
 function fmtLat(lat: number): string {
   return `${Math.abs(lat).toFixed(2)}°${lat < 0 ? "S" : "N"}`;
+}
+
+// ---------------------------------------------------------------------------
+// Map layer + colour scale
+// ---------------------------------------------------------------------------
+
+/** Show only the colour-scale controls of the active map layer. */
+function showScaleControls(layer: MapLayer): void {
+  for (const [id, key] of [
+    ["scale-wave", "wave"],
+    ["scale-bathymetry", "bathymetry"],
+    ["scale-ttc", "ttc"],
+  ] as const) {
+    $(id).hidden = key !== layer;
+  }
+}
+
+async function setMapLayer(layer: MapLayer): Promise<void> {
+  if (layer === "ttc") {
+    const ttc = await loadTtc();
+    if (!ttc) return; // fetch failed: leave the previous layer showing
+    map.setTtc(ttc.values, ttc.tMaxMin);
+    ttcMax.max = String(ttc.tMaxMin);
+    ttcMax.step = String(Math.max(0.05, ttc.tMaxMin / 200));
+    ttcMax.value = String(ttc.tMaxMin);
+    ttcMaxLabel.textContent = fmtDuration(ttc.tMaxMin * 60);
+  }
+  map.setLayer(layer);
+  showScaleControls(layer);
+}
+
+/** The region's depth-derived time-to-coast field [min], fetched at most
+ *  once per region (the eikonal solve is pure bathymetry). */
+async function loadTtc(): Promise<
+  { values: Float64Array; tMaxMin: number } | null
+> {
+  if (ttcCache) return ttcCache;
+  setStatus("Computing the depth-derived time-to-coast map…", "busy");
+  try {
+    const msg = await client.ttc(meta!.slug);
+    ttcCache = {
+      values: Float64Array.from(msg.values, (x) => x / 60),
+      tMaxMin: msg.tMax / 60,
+    };
+    setStatus(`Ready — ${meta!.name}.`);
+    return ttcCache;
+  } catch (err) {
+    console.error(err);
+    setStatus(`Error: ${err instanceof Error ? err.message : err}`, "error");
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -714,9 +790,32 @@ for (const [id, mode] of [
 for (const [id, layer] of [
   ["layer-bathymetry", "bathymetry"],
   ["layer-wave", "wave"],
+  ["layer-ttc", "ttc"],
 ] as const) {
-  $(id).addEventListener("change", () => map.setLayer(layer));
+  $(id).addEventListener("change", () => void setMapLayer(layer));
 }
+
+waveScale.addEventListener("input", () => {
+  const v = parseFloat(waveScale.value);
+  waveScaleLabel.textContent = `± ${v.toFixed(2)} m`;
+  map.setWaveScale(v);
+});
+
+const applyZRange = (): void => {
+  const lo = parseFloat(zMinInput.value);
+  const hi = parseFloat(zMaxInput.value);
+  map.setZRange(
+    Number.isFinite(lo) && Number.isFinite(hi) && hi > lo ? [lo, hi] : null,
+  );
+};
+zMinInput.addEventListener("change", applyZRange);
+zMaxInput.addEventListener("change", applyZRange);
+
+ttcMax.addEventListener("input", () => {
+  const v = parseFloat(ttcMax.value);
+  ttcMaxLabel.textContent = fmtDuration(v * 60);
+  map.setTtcScale(v);
+});
 
 $("cable-clear").addEventListener("click", () => {
   cableEndsState = null;
